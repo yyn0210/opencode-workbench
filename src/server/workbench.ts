@@ -10,6 +10,8 @@ import { aggregateUsageRows, emptyUsageResult, parseUsageCsv } from '../console/
 import { AdapterRegistry, createDefaultAdapters } from '../adapters/registry'
 import { EventBus } from './sse'
 import { AlertEngine } from '../alerts/engine'
+import { NotificationChannelStore } from '../notifications/store'
+import { NotificationService } from '../notifications/service'
 import { Poller } from '../scheduler/poller'
 import { createApp } from './app'
 
@@ -26,6 +28,7 @@ export interface WorkbenchCore {
   registry: AdapterRegistry
   events: EventBus
   engine: AlertEngine
+  notifications: NotificationService
   poller: Poller
   aggregateUsage(range: UsageRange): Promise<UsageResult>
 }
@@ -55,7 +58,14 @@ export function createWorkbench(options: WorkbenchOptions = {}): Workbench {
   const registry = new AdapterRegistry(createDefaultAdapters(consoleClient))
   const events = new EventBus()
   const engine = new AlertEngine(repo)
-  const poller = new Poller({ config, repo, accounts, registry, events, engine })
+  const notificationStore = new NotificationChannelStore(config.channelsPath)
+  const notifications = new NotificationService({
+    repo,
+    store: notificationStore,
+    events,
+    userAgent: config.httpUserAgent,
+  })
+  const poller = new Poller({ config, repo, accounts, registry, events, engine, notifications })
 
   const aggregateUsage = async (range: UsageRange): Promise<UsageResult> => {
     const now = Date.now()
@@ -107,6 +117,7 @@ export function createWorkbench(options: WorkbenchOptions = {}): Workbench {
     registry,
     events,
     engine,
+    notifications,
     poller,
     aggregateUsage,
   }
@@ -116,6 +127,11 @@ export function createWorkbench(options: WorkbenchOptions = {}): Workbench {
     app,
     close: async () => {
       poller.stop()
+      try {
+        await notifications.flush()
+      } catch {
+        // ignore notification flush errors on close
+      }
       try {
         db.close()
       } catch {

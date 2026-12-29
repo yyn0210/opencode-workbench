@@ -96,6 +96,52 @@ export interface WorkbenchSettings {
   debugRawSnapshots: boolean
 }
 
+export interface EmailChannelConfigView {
+  host: string
+  port: number
+  secure: boolean
+  username: string
+  from: string
+  to: string[]
+  hasPassword: boolean
+}
+
+export interface WecomChannelConfigView {
+  hasWebhook: boolean
+  webhookUrlMasked: string
+}
+
+export interface NotificationDeliveryItem {
+  id: number
+  channelId: string
+  channelName: string
+  channelType: 'email' | 'wecom'
+  kind: 'alert' | 'test'
+  eventId: number | null
+  status: 'sent' | 'failed'
+  error: string | null
+  summary: string
+  attemptedAt: number
+}
+
+export interface NotificationChannelItem {
+  id: string
+  name: string
+  type: 'email' | 'wecom'
+  enabled: boolean
+  selected: boolean
+  config: EmailChannelConfigView | WecomChannelConfigView
+  createdAt: number
+  updatedAt: number
+  lastDelivery: NotificationDeliveryItem | null
+}
+
+export interface NotificationTestResult {
+  ok: boolean
+  error?: string
+  delivery: NotificationDeliveryItem
+}
+
 export interface PollState {
   adapterId: string
   lastSuccessAt: number | null
@@ -111,6 +157,7 @@ export interface HealthResponse {
   adapters: PollState[]
   poller: { running: boolean; intervalMs: number; lastPollAt: number | null; nextPollAt: number | null }
   settings: WorkbenchSettings
+  channels?: { total: number; enabled: number; selected: number }
   now: number
 }
 

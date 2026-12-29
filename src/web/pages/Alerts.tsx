@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, formatTime, postJson, writeApi, type AlertEventItem, type AlertRule } from '../api'
+import { api, formatTime, writeApi, type AlertEventItem, type AlertRule, type NotificationDeliveryItem } from '../api'
 
 interface EditableRule {
   id?: number
@@ -24,17 +24,20 @@ function toEditable(rule: AlertRule): EditableRule {
 export function AlertsPage({ tick }: { tick: number }) {
   const [rules, setRules] = useState<EditableRule[]>([])
   const [events, setEvents] = useState<AlertEventItem[]>([])
+  const [deliveries, setDeliveries] = useState<NotificationDeliveryItem[]>([])
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
 
   const load = useCallback(async () => {
     try {
-      const [r, e] = await Promise.all([
+      const [r, e, d] = await Promise.all([
         api<{ items: AlertRule[] }>('/api/alerts/rules'),
         api<{ items: AlertEventItem[] }>('/api/alerts/events?limit=50'),
+        api<{ items: NotificationDeliveryItem[] }>('/api/notification-deliveries?limit=200'),
       ])
       setRules(r.items.map(toEditable))
       setEvents(e.items)
+      setDeliveries(d.items)
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -44,6 +47,14 @@ export function AlertsPage({ tick }: { tick: number }) {
   useEffect(() => {
     void load()
   }, [load, tick])
+
+  const deliveriesByEvent = new Map<number, NotificationDeliveryItem[]>()
+  for (const delivery of deliveries) {
+    if (delivery.kind !== 'alert' || delivery.eventId === null) continue
+    const list = deliveriesByEvent.get(delivery.eventId) ?? []
+    list.push(delivery)
+    deliveriesByEvent.set(delivery.eventId, list)
+  }
 
   const updateRule = (index: number, patch: Partial<EditableRule>) => {
     setRules((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)))
@@ -178,6 +189,7 @@ export function AlertsPage({ tick }: { tick: number }) {
                 <th>触发值</th>
                 <th>来源</th>
                 <th>重置时间</th>
+                <th>通知</th>
               </tr>
             </thead>
             <tbody>
@@ -198,6 +210,25 @@ export function AlertsPage({ tick }: { tick: number }) {
                   <td>{Math.round(ev.value)}%</td>
                   <td>{ev.source === 'official' ? '官方' : ev.source}</td>
                   <td>{ev.resetAt ? formatTime(ev.resetAt) : '—'}</td>
+                  <td>
+                    {(() => {
+                      const list = deliveriesByEvent.get(ev.id) ?? []
+                      if (list.length === 0) return <span className="muted">未发送</span>
+                      return (
+                        <span className="delivery-list">
+                          {list.map((delivery) => (
+                            <span
+                              key={delivery.id}
+                              className={`status ${delivery.status === 'sent' ? 'status-healthy' : 'status-exhausted'}`}
+                              title={delivery.error ?? undefined}
+                            >
+                              {delivery.channelName}：{delivery.status === 'sent' ? '成功' : '失败'}
+                            </span>
+                          ))}
+                        </span>
+                      )
+                    })()}
+                  </td>
                 </tr>
               ))}
             </tbody>

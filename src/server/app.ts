@@ -6,6 +6,7 @@ import type { AlertRuleInput } from '../core/types'
 import type { WorkbenchCore } from './workbench'
 import { AccountServiceError } from '../accounts/service'
 import { normalizeUsageRange } from '../console/usage'
+import { NotificationChannelError } from '../notifications/types'
 import { alertEventsResponse, accountsResponse, healthResponse, quotasResponse } from './views'
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
@@ -49,6 +50,11 @@ function errorMessage(error: unknown): string {
 
 function accountError(c: any, error: unknown): Response {
   if (error instanceof AccountServiceError) return c.json({ error: error.message }, error.status as any)
+  return c.json({ error: errorMessage(error) }, 500)
+}
+
+function notificationError(c: any, error: unknown): Response {
+  if (error instanceof NotificationChannelError) return c.json({ error: error.message }, error.status as any)
   return c.json({ error: errorMessage(error) }, 500)
 }
 
@@ -105,7 +111,7 @@ export function createApp(core: WorkbenchCore): Hono {
     await next()
   })
 
-  const deps = () => ({ repo: core.repo, registry: core.registry, poller: core.poller })
+  const deps = () => ({ repo: core.repo, registry: core.registry, poller: core.poller, notifications: core.notifications })
 
   app.get('/api/health', async (c) => {
     return c.json(await healthResponse(deps()))
@@ -256,6 +262,66 @@ export function createApp(core: WorkbenchCore): Hono {
     const raw = Number(c.req.query('limit') ?? 50)
     const limit = Number.isFinite(raw) ? Math.min(500, Math.max(1, Math.trunc(raw))) : 50
     return c.json(alertEventsResponse(core.repo, limit))
+  })
+
+  app.get('/api/notification-channels', (c) => c.json({ items: core.notifications.listChannels() }))
+
+  app.post('/api/notification-channels', async (c) => {
+    if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400)
+    }
+    try {
+      const item = core.notifications.createChannel(body)
+      return c.json({ ok: true, item })
+    } catch (error) {
+      return notificationError(c, error)
+    }
+  })
+
+  app.patch('/api/notification-channels/:id', async (c) => {
+    if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400)
+    }
+    try {
+      const item = core.notifications.updateChannel(c.req.param('id'), body)
+      return c.json({ ok: true, item })
+    } catch (error) {
+      return notificationError(c, error)
+    }
+  })
+
+  app.delete('/api/notification-channels/:id', (c) => {
+    if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
+    try {
+      core.notifications.deleteChannel(c.req.param('id'))
+      return c.json({ ok: true })
+    } catch (error) {
+      return notificationError(c, error)
+    }
+  })
+
+  app.post('/api/notification-channels/:id/test', async (c) => {
+    if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
+    try {
+      return c.json(await core.notifications.testChannel(c.req.param('id')))
+    } catch (error) {
+      return notificationError(c, error)
+    }
+  })
+
+  app.get('/api/notification-deliveries', (c) => {
+    const raw = Number(c.req.query('limit') ?? 50)
+    const limit = Number.isFinite(raw) ? Math.min(500, Math.max(1, Math.trunc(raw))) : 50
+    const channelId = c.req.query('channelId') || undefined
+    return c.json({ items: core.repo.listNotificationDeliveries(limit, channelId) })
   })
 
   app.get('/api/settings', (c) => c.json(core.repo.getSettings()))

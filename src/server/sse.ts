@@ -1,4 +1,10 @@
-export type ServerEventType = 'quota.updated' | 'account.changed' | 'alert.triggered' | 'adapter.health'
+export type ServerEventType =
+  | 'quota.updated'
+  | 'account.changed'
+  | 'alert.triggered'
+  | 'adapter.health'
+  | 'channel.changed'
+  | 'notification.delivery'
 
 export interface ServerEvent {
   type: ServerEventType

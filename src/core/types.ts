@@ -123,6 +123,50 @@ export interface WorkbenchSettings {
   debugRawSnapshots: boolean
 }
 
+export type NotificationChannelType = 'email' | 'wecom'
+export type NotificationDeliveryKind = 'alert' | 'test'
+export type NotificationDeliveryStatus = 'sent' | 'failed'
+
+export interface EmailChannelConfig {
+  host: string
+  port: number
+  secure: boolean
+  username: string
+  password: string
+  from: string
+  to: string[]
+}
+
+export interface WecomChannelConfig {
+  webhookUrl: string
+}
+
+export type NotificationChannelConfig = EmailChannelConfig | WecomChannelConfig
+
+export interface NotificationChannel {
+  id: string
+  name: string
+  type: NotificationChannelType
+  enabled: boolean
+  selected: boolean
+  config: NotificationChannelConfig
+  createdAt: number
+  updatedAt: number
+}
+
+export interface NotificationDeliveryRecord {
+  id: number
+  channelId: string
+  channelName: string
+  channelType: NotificationChannelType
+  kind: NotificationDeliveryKind
+  eventId: number | null
+  status: NotificationDeliveryStatus
+  error: string | null
+  summary: string
+  attemptedAt: number
+}
+
 export interface TokenTotals {
   input: number
   output: number

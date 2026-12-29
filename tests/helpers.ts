@@ -1,4 +1,5 @@
 import http from 'node:http'
+import net from 'node:net'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -324,3 +325,235 @@ export function writeAccountsConfig(
 }
 
 export const FAKE_SECRETS = ['readonly-key-1', 'readonly-key-2', 'readonly-key-3', 'limited-key', 'expired-key', 'cf-key', 'no-usage-perm-key']
+
+// ---------- fake SMTP server (for email notification channel tests) ----------
+
+export interface FakeSmtpAuth {
+  user: string
+  pass: string
+}
+
+export interface FakeSmtpMessage {
+  from: string
+  to: string[]
+  raw: string
+  auth: { user: string; pass: string } | null
+}
+
+export interface FakeSmtpHandle {
+  host: string
+  port: number
+  messages: FakeSmtpMessage[]
+  connections: number
+  close(): Promise<void>
+}
+
+export async function startFakeSmtpServer(options: { auth?: FakeSmtpAuth } = {}): Promise<FakeSmtpHandle> {
+  const messages: FakeSmtpMessage[] = []
+  let connections = 0
+  const server = net.createServer((socket) => {
+    connections += 1
+    socket.setEncoding('utf8')
+    let buffer = ''
+    let inData = false
+    let dataLines: string[] = []
+    let from = ''
+    let to: string[] = []
+    let auth: { user: string; pass: string } | null = null
+    let authStage: 'none' | 'username' | 'password' = 'none'
+    let pendingUser = ''
+    const reply = (line: string) => socket.write(`${line}\r\n`)
+    reply('220 localhost ESMTP fake-smtp')
+
+    const checkAuth = (user: string, pass: string) => {
+      auth = { user, pass }
+      if (options.auth && (user !== options.auth.user || pass !== options.auth.pass)) {
+        reply('535 5.7.8 Authentication credentials invalid')
+      } else {
+        reply('235 2.7.0 Authentication successful')
+      }
+    }
+
+    const handleLine = (line: string) => {
+      if (authStage === 'username') {
+        pendingUser = Buffer.from(line.trim(), 'base64').toString('utf8')
+        authStage = 'password'
+        reply('334 UGFzc3dvcmQ6')
+        return
+      }
+      if (authStage === 'password') {
+        authStage = 'none'
+        checkAuth(pendingUser, Buffer.from(line.trim(), 'base64').toString('utf8'))
+        return
+      }
+      const upper = line.toUpperCase()
+      if (upper.startsWith('EHLO') || upper.startsWith('HELO')) {
+        reply('250-localhost')
+        reply('250-AUTH PLAIN LOGIN')
+        reply('250 OK')
+      } else if (upper.startsWith('AUTH PLAIN')) {
+        const payload = line.slice('AUTH PLAIN'.length).trim()
+        const decoded = payload ? Buffer.from(payload, 'base64').toString('utf8') : ''
+        const parts = decoded.split('\u0000')
+        checkAuth(parts[1] ?? '', parts[2] ?? '')
+      } else if (upper.startsWith('AUTH LOGIN')) {
+        const payload = line.slice('AUTH LOGIN'.length).trim()
+        if (payload) {
+          pendingUser = Buffer.from(payload, 'base64').toString('utf8')
+          authStage = 'password'
+          reply('334 UGFzc3dvcmQ6')
+        } else {
+          authStage = 'username'
+          reply('334 VXNlcm5hbWU6')
+        }
+      } else if (upper.startsWith('MAIL FROM:')) {
+        from = line.slice('MAIL FROM:'.length).trim()
+        to = []
+        reply('250 OK')
+      } else if (upper.startsWith('RCPT TO:')) {
+        to.push(line.slice('RCPT TO:'.length).trim())
+        reply('250 OK')
+      } else if (upper === 'DATA') {
+        inData = true
+        dataLines = []
+        reply('354 End data with <CR><LF>.<CR><LF>')
+      } else if (upper === 'RSET') {
+        from = ''
+        to = []
+        reply('250 OK')
+      } else if (upper === 'QUIT') {
+        reply('221 Bye')
+        socket.end()
+      } else if (upper === 'NOOP') {
+        reply('250 OK')
+      } else {
+        reply('250 OK')
+      }
+    }
+
+    socket.on('data', (chunk) => {
+      buffer += String(chunk)
+      for (;;) {
+        const idx = buffer.indexOf('\r\n')
+        if (idx === -1) break
+        const line = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 2)
+        if (inData) {
+          if (line === '.') {
+            inData = false
+            messages.push({ from, to: [...to], raw: dataLines.join('\r\n'), auth })
+            dataLines = []
+            from = ''
+            to = []
+            reply('250 OK queued')
+          } else {
+            dataLines.push(line.startsWith('..') ? line.slice(1) : line)
+          }
+        } else {
+          handleLine(line)
+        }
+      }
+    })
+    socket.on('error', () => undefined)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address() as AddressInfo
+  return {
+    host: '127.0.0.1',
+    port: address.port,
+    messages,
+    get connections() {
+      return connections
+    },
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()))
+      }),
+  }
+}
+
+// ---------- fake WeCom group-robot webhook server ----------
+
+export interface FakeWecomRequest {
+  method: string
+  path: string
+  query: string
+  body: any
+  rawBody: string
+  headers: http.IncomingHttpHeaders
+}
+
+export interface FakeWecomHandle extends HttpServerHandle {
+  webhookUrl: string
+  key: string
+  state: {
+    mode: 'ok' | 'errcode' | 'http500'
+    requests: FakeWecomRequest[]
+  }
+}
+
+export async function startFakeWecomApi(options: { key?: string } = {}): Promise<FakeWecomHandle> {
+  const key = options.key ?? 'wecom-test-key'
+  const state: FakeWecomHandle['state'] = { mode: 'ok', requests: [] }
+  const handle = await startHttpServer((req, res, body) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    let json: any = null
+    try {
+      json = JSON.parse(body)
+    } catch {
+      json = null
+    }
+    state.requests.push({
+      method: req.method ?? '',
+      path: url.pathname,
+      query: url.search,
+      body: json,
+      rawBody: body,
+      headers: req.headers,
+    })
+    if (state.mode === 'http500') {
+      sendJson(res, 500, { error: 'boom' })
+      return
+    }
+    if (state.mode === 'errcode') {
+      sendJson(res, 200, { errcode: 93000, errmsg: `invalid webhook url key=${key}` })
+      return
+    }
+    sendJson(res, 200, { errcode: 0, errmsg: 'ok' })
+  })
+  return Object.assign(handle, {
+    webhookUrl: `${handle.url}/cgi-bin/webhook/send?key=${key}`,
+    key,
+    state,
+  })
+}
+
+/** Decode RFC 2047 encoded words and base64/quoted-printable MIME body for assertions. */
+export function decodeMailRaw(raw: string): string {
+  const decodedHeaders = raw.replace(/=\?UTF-8\?B\?([^?]+)\?=/gi, (_, b64: string) => Buffer.from(b64, 'base64').toString('utf8'))
+  const splitAt = decodedHeaders.indexOf('\r\n\r\n')
+  if (splitAt === -1) return decodedHeaders
+  const headers = decodedHeaders.slice(0, splitAt)
+  let body = decodedHeaders.slice(splitAt + 4)
+  const enc = /Content-Transfer-Encoding:\s*(\S+)/i.exec(headers)?.[1]?.toLowerCase()
+  if (enc === 'base64') {
+    body = Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8')
+  } else if (enc === 'quoted-printable') {
+    const bytes: number[] = []
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i]
+      if (ch === '=' && body[i + 1] === '\r' && body[i + 2] === '\n') {
+        i += 2
+      } else if (ch === '=' && body[i + 1] === '\n') {
+        i += 1
+      } else if (ch === '=' && /^[0-9A-Fa-f]{2}$/.test(body.slice(i + 1, i + 3))) {
+        bytes.push(parseInt(body.slice(i + 1, i + 3), 16))
+        i += 2
+      } else {
+        bytes.push(ch.charCodeAt(0))
+      }
+    }
+    body = Buffer.from(bytes).toString('utf8')
+  }
+  return `${headers}\r\n\r\n${body}`
+}

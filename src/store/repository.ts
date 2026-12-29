@@ -6,6 +6,10 @@ import type {
   AlertRuleInput,
   BudgetInfo,
   CredentialType,
+  NotificationChannelType,
+  NotificationDeliveryKind,
+  NotificationDeliveryRecord,
+  NotificationDeliveryStatus,
   PollState,
   QuotaMeter,
   QuotaSnapshot,
@@ -43,6 +47,19 @@ interface AlertEventRow {
   threshold: number | null
   integration_id: string | null
   label: string | null
+}
+
+interface NotificationDeliveryRow {
+  id: number
+  channel_id: string
+  channel_name: string
+  channel_type: string
+  kind: string
+  event_id: number | null
+  status: string
+  error: string | null
+  summary: string
+  attempted_at: number
 }
 
 export interface CleanupResult {
@@ -529,6 +546,93 @@ export class Repository {
       resetAt: r.reset_at,
       windowKey: r.window_key,
     }))
+  }
+
+  // ---------- notification deliveries ----------
+
+  insertNotificationDelivery(input: {
+    channelId: string
+    channelName: string
+    channelType: NotificationChannelType
+    kind: NotificationDeliveryKind
+    eventId: number | null
+    status: NotificationDeliveryStatus
+    error: string | null
+    summary: string
+    attemptedAt: number
+  }): NotificationDeliveryRecord {
+    const info = this.db
+      .prepare(
+        `INSERT INTO notification_delivery
+          (channel_id, channel_name, channel_type, kind, event_id, status, error, summary, attempted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.channelId,
+        input.channelName,
+        input.channelType,
+        input.kind,
+        input.eventId,
+        input.status,
+        input.error,
+        input.summary,
+        input.attemptedAt,
+      )
+    return {
+      id: Number(info.lastInsertRowid),
+      channelId: input.channelId,
+      channelName: input.channelName,
+      channelType: input.channelType,
+      kind: input.kind,
+      eventId: input.eventId,
+      status: input.status,
+      error: input.error,
+      summary: input.summary,
+      attemptedAt: input.attemptedAt,
+    }
+  }
+
+  private toDelivery(r: NotificationDeliveryRow): NotificationDeliveryRecord {
+    return {
+      id: r.id,
+      channelId: r.channel_id,
+      channelName: r.channel_name,
+      channelType: (r.channel_type === 'wecom' ? 'wecom' : 'email') as NotificationChannelType,
+      kind: (r.kind === 'test' ? 'test' : 'alert') as NotificationDeliveryKind,
+      eventId: r.event_id,
+      status: (r.status === 'failed' ? 'failed' : 'sent') as NotificationDeliveryStatus,
+      error: r.error,
+      summary: r.summary,
+      attemptedAt: r.attempted_at,
+    }
+  }
+
+  listNotificationDeliveries(limit = 50, channelId?: string): NotificationDeliveryRecord[] {
+    const bounded = Math.min(500, Math.max(1, Math.trunc(limit)))
+    const rows = channelId
+      ? (this.db
+          .prepare(
+            `SELECT id, channel_id, channel_name, channel_type, kind, event_id, status, error, summary, attempted_at
+             FROM notification_delivery WHERE channel_id = ? ORDER BY attempted_at DESC, id DESC LIMIT ?`,
+          )
+          .all(channelId, bounded) as NotificationDeliveryRow[])
+      : (this.db
+          .prepare(
+            `SELECT id, channel_id, channel_name, channel_type, kind, event_id, status, error, summary, attempted_at
+             FROM notification_delivery ORDER BY attempted_at DESC, id DESC LIMIT ?`,
+          )
+          .all(bounded) as NotificationDeliveryRow[])
+    return rows.map((r) => this.toDelivery(r))
+  }
+
+  getLatestNotificationDelivery(channelId: string): NotificationDeliveryRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, channel_id, channel_name, channel_type, kind, event_id, status, error, summary, attempted_at
+         FROM notification_delivery WHERE channel_id = ? ORDER BY attempted_at DESC, id DESC LIMIT 1`,
+      )
+      .get(channelId) as NotificationDeliveryRow | undefined
+    return row ? this.toDelivery(row) : null
   }
 
   // ---------- poll state ----------

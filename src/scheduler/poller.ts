@@ -6,6 +6,7 @@ import type { Repository } from '../store/repository'
 import type { EventBus } from '../server/sse'
 import type { AlertEngine } from '../alerts/engine'
 import type { AdapterRegistry } from '../adapters/registry'
+import type { NotificationService } from '../notifications/service'
 
 export interface PollerDeps {
   config: WorkbenchConfig
@@ -14,6 +15,7 @@ export interface PollerDeps {
   registry: AdapterRegistry
   events: EventBus
   engine: AlertEngine
+  notifications: NotificationService
 }
 
 export interface PollerStatus {
@@ -229,6 +231,7 @@ export class Poller {
               value: alert.value,
             })
           }
+          if (alerts.length > 0) this.deps.notifications.notifyAlerts(alerts)
         } catch {
           // alert failure must not affect polling
         }

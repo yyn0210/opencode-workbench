@@ -90,6 +90,21 @@ CREATE TABLE IF NOT EXISTS account_meta (
   last_error      TEXT,
   updated_at      INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS notification_delivery (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id      TEXT NOT NULL,
+  channel_name    TEXT NOT NULL,
+  channel_type    TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  event_id        INTEGER,
+  status          TEXT NOT NULL,
+  error           TEXT,
+  summary         TEXT NOT NULL DEFAULT '',
+  attempted_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_channel_time ON notification_delivery(channel_id, attempted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delivery_time ON notification_delivery(attempted_at DESC);
 `
 
 export function openDb(dbPath: string): Db {

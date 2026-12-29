@@ -27,7 +27,16 @@ describe('Repository', () => {
     const db = openDb(`${dir}/workbench.db`)
     const tables = tableNames(db)
     expect(tables).toEqual(
-      expect.arrayContaining(['account_ref', 'quota_snapshot', 'quota_hourly', 'alert_rule', 'alert_event', 'poll_state', 'setting']),
+      expect.arrayContaining([
+        'account_ref',
+        'quota_snapshot',
+        'quota_hourly',
+        'alert_rule',
+        'alert_event',
+        'poll_state',
+        'setting',
+        'notification_delivery',
+      ]),
     )
     const repo = new Repository(db, { pollIntervalMs: 45000 })
     repo.ensureDefaults()
@@ -135,6 +144,56 @@ describe('Repository', () => {
     repo.recordPollSuccess('opencode-go', 3)
     state = repo.listPollStates().find((s) => s.adapterId === 'opencode-go')
     expect(state).toMatchObject({ consecutiveFailures: 0, lastError: null, lastSuccessAt: 3 })
+    db.close()
+  })
+
+  it('records and queries notification deliveries ordered by time', () => {
+    const dir = tempDir()
+    const db = openDb(`${dir}/workbench.db`)
+    const repo = new Repository(db)
+    const first = repo.insertNotificationDelivery({
+      channelId: 'ch_a',
+      channelName: 'Mail A',
+      channelType: 'email',
+      kind: 'alert',
+      eventId: 11,
+      status: 'sent',
+      error: null,
+      summary: 'A · monthly · 严重 96%',
+      attemptedAt: 1000,
+    })
+    const second = repo.insertNotificationDelivery({
+      channelId: 'ch_b',
+      channelName: 'WeCom B',
+      channelType: 'wecom',
+      kind: 'alert',
+      eventId: 11,
+      status: 'failed',
+      error: 'boom',
+      summary: 'A · monthly · 严重 96%',
+      attemptedAt: 2000,
+    })
+    const third = repo.insertNotificationDelivery({
+      channelId: 'ch_a',
+      channelName: 'Mail A',
+      channelType: 'email',
+      kind: 'test',
+      eventId: null,
+      status: 'sent',
+      error: null,
+      summary: '测试通知',
+      attemptedAt: 3000,
+    })
+    expect(first).toMatchObject({ id: expect.any(Number), kind: 'alert', eventId: 11, status: 'sent' })
+    expect(second).toMatchObject({ status: 'failed', error: 'boom' })
+    expect(third).toMatchObject({ kind: 'test', eventId: null })
+
+    expect(repo.listNotificationDeliveries(50).map((d) => d.id)).toEqual([third.id, second.id, first.id])
+    expect(repo.listNotificationDeliveries(2).map((d) => d.id)).toEqual([third.id, second.id])
+    expect(repo.listNotificationDeliveries(50, 'ch_a').map((d) => d.id)).toEqual([third.id, first.id])
+    expect(repo.getLatestNotificationDelivery('ch_a')?.id).toBe(third.id)
+    expect(repo.getLatestNotificationDelivery('ch_b')?.id).toBe(second.id)
+    expect(repo.getLatestNotificationDelivery('missing')).toBeNull()
     db.close()
   })
 })

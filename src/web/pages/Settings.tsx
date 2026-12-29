@@ -64,7 +64,8 @@ export function SettingsPage({ tick }: { tick: number }) {
           <input type="number" min={5} max={600} value={intervalSec} onChange={(e) => setIntervalSec(e.target.value)} />
         </label>
         <label className="checkbox">
-          <input type="checkbox" checked={notifyEnabled} onChange={(e) => setNotifyEnabled(e.target.checked)} /> 启用站内通知
+          <input type="checkbox" checked={notifyEnabled} onChange={(e) => setNotifyEnabled(e.target.checked)} />{' '}
+          启用告警通知（站内 + 外部渠道）
         </label>
         <label className="checkbox">
           <input type="checkbox" checked={debugRawSnapshots} onChange={(e) => setDebugRawSnapshots(e.target.checked)} /> 保存脱敏原始响应（调试）
@@ -76,6 +77,10 @@ export function SettingsPage({ tick }: { tick: number }) {
           {saved && <span className="muted">已保存</span>}
           {settings && <span className="muted">当前生效：{Math.round(settings.pollIntervalMs / 1000)} 秒</span>}
         </div>
+        <p className="muted small-note" style={{ gridColumn: '1 / -1' }}>
+          关闭后不再向外部通知渠道发送告警（邮件的 SMTP 配置、企业微信 webhook 与“用于告警”选择请前往{' '}
+          <a href="/notifications">通知渠道</a> 页面管理）。
+        </p>
       </div>
 
       <div className="page-head sub">
@@ -101,6 +106,13 @@ export function SettingsPage({ tick }: { tick: number }) {
               <span>
                 {health.poller.running ? '运行中' : '未启动'} · 间隔 {Math.round(health.poller.intervalMs / 1000)} 秒 · 上次{' '}
                 {health.poller.lastPollAt ? formatTime(health.poller.lastPollAt) : '—'}
+              </span>
+            </div>
+            <div className="kv">
+              <span>通知渠道</span>
+              <span>
+                {health.channels?.total ?? 0} 个 · 启用 {health.channels?.enabled ?? 0} 个 · 用于告警{' '}
+                {health.channels?.selected ?? 0} 个
               </span>
             </div>
           </div>

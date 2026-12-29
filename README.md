@@ -20,9 +20,10 @@
 - **多账号管理**：通过 Web 账号页或环境变量添加多个带名称的 Console 只读 API key；`/api/v2/me` 校验并展示工作区、身份、key 前缀、权限与 scopes；支持修改账号名称/删除（环境变量账号只读）；**不支持切换激活账号**（Console API key 模式下无此概念）。
 - **实时限额总览**：每个账号卡片展示 Go 的 5h/周/月 meter、状态（充足/预警/严重/耗尽/未知）、预算（无预算规则/已用/上限/重置）、数据来源、更新时间与过期标记。
 - **额度预警**：默认 80%（warning）/ 95%（critical）；`limited` 视为耗尽并按最高级触发；按 meter + 重置窗口去重；规则可配置持久化。
+- **通知渠道**：内置**邮箱（SMTP）**与**企业微信（群机器人 Webhook）**两类渠道；新增强制默认规则后，告警事件会异步发送到所有“启用 + 用于告警”的渠道，并记录每次投递结果（成功/失败、错误原因、摘要、时间）。支持单渠道测试发送。
 - **官方用量**：`7d / 30d / 90d` 切换；通过 Usage Export API 按 provider/model 聚合；同一工作区配置多把 key 时自动去重，不重复计数。
-- **安全基线**：仅监听 `127.0.0.1:4310`；Host/Origin 校验；写接口要求 `X-OCW-Confirm: true`；API key 不写入 workbench.db、不返回接口/SSE/日志/静态资源；无遥测。
-- **告警/设置/SSE**：与 M1 相同，SSE 推送 `quota.updated`、`account.changed`、`alert.triggered`、`adapter.health`。
+- **安全基线**：仅监听 `127.0.0.1:4310`；Host/Origin 校验；写接口要求 `X-OCW-Confirm: true`；API key 不写入 workbench.db、不返回接口/SSE/日志/静态资源；通知渠道密钥仅保存在本机 `channels.json`（0600）并脱敏返回；无遥测。
+- **告警/设置/SSE**：与 M1 相同，SSE 推送 `quota.updated`、`account.changed`、`alert.triggered`、`adapter.health`、`channel.changed`、`notification.delivery`。
 
 不包含：本地 opencode 账号的切换/改名/删除、多 provider（DeepSeek/智谱/MiniMax 等）适配器、历史曲线/预测、自动轮换、项目级绑定、桌面托盘。
 
@@ -36,7 +37,7 @@
 ```bash
 npm install
 npm run build   # 生成 dist/cli.mjs 与 dist/web/
-npm test        # Vitest：7 个文件 / 43 项测试
+npm test        # Vitest：8 个文件 / 51 项测试
 ```
 
 > 若 `better-sqlite3` 预编译包下载失败，可设置镜像后重试：`NODEJS_ORG_MIRROR=https://registry.npmmirror.com/-/binary/node npm_config_better_sqlite3_binary_host_mirror=https://registry.npmmirror.com/-/binary/better-sqlite3 npm install`，或安装本机 C++ 构建工具后使用源码编译。
@@ -90,7 +91,7 @@ ocw export  [--format json|csv] [--out FILE] [--data-dir DIR]
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `OCW_DATA_DIR` | `~/.local/share/opencode-workbench` | 数据目录（`workbench.db`、`accounts.json`） |
+| `OCW_DATA_DIR` | `~/.local/share/opencode-workbench` | 数据目录（`workbench.db`、`accounts.json`、`channels.json`） |
 | `OCW_HOST` | `127.0.0.1` | 监听地址（仅应使用本机回环地址） |
 | `OCW_PORT` | `4310` | 监听端口（`--port` 优先） |
 | `OCW_CONSOLE_API_KEY` | 无 | 单个只读 Console API key（不落盘，只读账号） |
@@ -100,6 +101,23 @@ ocw export  [--format json|csv] [--out FILE] [--data-dir DIR]
 | `OCW_GO_BASE_URL` | `https://opencode.ai` | Go 用量接口基地址（测试覆盖） |
 
 轮询间隔（默认 45s，5–600s）、通知开关、调试原始响应开关在 Web“设置”页 / `GET|PUT /api/settings` 修改。
+
+## 通知渠道与告警通知
+
+Web 侧边栏新增 **通知渠道** 页（`/notifications`），也可通过 API 管理。内置两类渠道：
+
+| 类型 | 配置字段 | 发送方式 |
+|---|---|---|
+| `email`（邮箱，SMTP） | `host`、`port`（默认 587）、`secure`（默认 false，SSL/TLS）、`username`/`password`（可选成对，有用户名时密码必填）、`from`、`to`（字符串数组，至少 1 个） | `nodemailer` 连接 SMTP；配置用户名时使用 SMTP AUTH；超时 10–15s |
+| `wecom`（企业微信，群机器人） | `webhookUrl`（`http(s)` URL，如 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...`） | 向 webhook POST JSON `{"msgtype":"markdown","markdown":{"content":"..."}}`，校验响应 `errcode === 0` |
+
+- 每个渠道有 `enabled`（启用）与 `selected`（用于告警）两个开关；只有 `enabled && selected` 的渠道会收到告警通知（全局选择，不按规则/级别过滤）。
+- 告警事件写入后异步发送到所有选中的渠道，告警邮件/企微消息包含级别（预警/严重）、账号、指标、阈值、触发值、数据来源、触发时间与重置时间；单个渠道失败不影响其他渠道、告警记录与轮询。
+- `notifyEnabled=false` 时不发送外部通知且不记录投递；同一告警窗口去重后重复轮询不会重复发送。
+- 每次告警通知与测试发送都写入 `workbench.db` 的 `notification_delivery` 表，可在通知渠道页与告警事件列表查看成功/失败状态与错误原因。
+- `POST /api/notification-channels/:id/test` 使用示例告警内容立即测试发送（不受 `enabled`/`selected`/`notifyEnabled` 限制），成功/失败均记录一条 `kind="test"` 投递并返回可读结果。
+- 密钥安全：SMTP 密码与企业微信 webhook 地址保存在数据目录的 `channels.json`（0600、原子写入），不写入 `workbench.db`，不出现在 API 响应（只返回 `hasPassword`/`webhookUrlMasked` 等脱敏字段）、SSE、日志与静态资源中；更新时密码或 `webhookUrl` 留空/省略表示保留原值。错误消息会脱敏后再记录。
+- 通知渠道的创建/修改/删除/测试发送均要求 `X-OCW-Confirm: true`。
 
 ## 主要 API（仅本机）
 
@@ -116,8 +134,14 @@ ocw export  [--format json|csv] [--out FILE] [--data-dir DIR]
 | GET | `/api/usage?range=7d\|30d\|90d` | 官方用量聚合（按工作区去重） |
 | GET / PUT | `/api/alerts/rules` | 查询 / 替换告警规则 |
 | GET | `/api/alerts/events?limit=50` | 告警事件（含账号、meter、阈值、触发值、来源） |
-| GET | `/api/events` | SSE：`hello` / `quota.updated` / `account.changed` / `alert.triggered` / `adapter.health` / `ping` |
-| GET / PUT | `/api/settings` | 轮询间隔、通知开关、调试开关 |
+| GET | `/api/notification-channels` | 通知渠道列表（脱敏配置 + `lastDelivery`） |
+| POST | `/api/notification-channels` | 新增渠道（body `{name, type, config, enabled?, selected?}`，需确认头） |
+| PATCH | `/api/notification-channels/:id` | 部分更新渠道名称/开关/配置（密钥留空保留原值，需确认头） |
+| DELETE | `/api/notification-channels/:id` | 删除渠道（保留投递历史，需确认头） |
+| POST | `/api/notification-channels/:id/test` | 测试发送示例告警（需确认头；返回 `{ok, delivery, error?}`） |
+| GET | `/api/notification-deliveries?limit=50&channelId=` | 通知投递记录（按时间倒序，可按渠道过滤） |
+| GET | `/api/events` | SSE：`hello` / `quota.updated` / `account.changed` / `alert.triggered` / `adapter.health` / `channel.changed` / `notification.delivery` / `ping` |
+| GET / PUT | `/api/settings` | 轮询间隔、通知总开关、调试开关 |
 
 所有请求校验 `Host`/`Origin`（非本机返回 403）。写接口缺 `X-OCW-Confirm: true` 返回 400。`POST /api/accounts/:id/activate` 返回 400（模式不支持）。
 
@@ -129,20 +153,22 @@ src/
   console/    ConsoleApiClient（/api/v2/me、Go usage、budgets、usage export）与 CSV 解析/聚合
   accounts/   AccountStore（accounts.json + env 合并）、AccountService（校验/同步/增删改）
   adapters/   ConsoleKeyAdapter（Go meter + 预算使用率）与 AdapterRegistry
-  store/      workbench.db schema 与 Repository（快照/小时降采样/告警/账号元数据/保留清理）
+  store/      workbench.db schema 与 Repository（快照/小时降采样/告警/投递记录/账号元数据/保留清理）
   alerts/     告警判定与窗口去重
+  notifications/ 通知渠道存储（channels.json）、SMTP/企业微信发送、渠道管理与告警分发
   scheduler/  轮询、退避、手动刷新、SSE 事件广播
   server/     Hono REST/SSE、安全中间件、静态托管与启动
   cli/        ocw CLI（serve/status/watch/export）
-  web/        React + Vite 五视图
-tests/        Vitest 测试（fake Console API、临时目录/DB）
+  web/        React + Vite 页面（总览/账号/用量/告警/通知渠道/设置）
+tests/        Vitest 测试（fake Console API、fake SMTP、fake 企业微信、临时目录/DB）
 ```
 
 ### 数据与安全
 
-- `workbench.db` 表：`account_ref`、`account_meta`（工作区/身份/key 前缀/scopes，无密钥）、`quota_snapshot`、`quota_hourly`、`alert_rule`、`alert_event`、`poll_state`、`setting`。
+- `workbench.db` 表：`account_ref`、`account_meta`（工作区/身份/key 前缀/scopes，无密钥）、`quota_snapshot`、`quota_hourly`、`alert_rule`、`alert_event`、`notification_delivery`（投递结果，无密钥）、`poll_state`、`setting`。
 - 保留策略：逐次快照 14 天；小时聚合 12 个月；`raw_json` 默认不写，仅调试开关开启或该次拉取出错时保存，7 天后清理。
 - **API key 与账号名称**：文件账号保存在 `accounts.json`（`id/name/apiKey/createdAt`，仅当前用户可读，POSIX 0600 / Windows 用户目录 ACL）；环境变量账号只在内存中。API key 不会写入 `workbench.db`、不会出现在任何 API 响应/SSE/日志/静态资源中；`accounts.json` 不通过静态服务暴露。
+- **通知渠道配置**：保存在数据目录的 `channels.json`（0600，原子写入，含 SMTP 密码与企业微信 webhook 地址）；不会写入 `workbench.db`，API 只返回脱敏字段（`hasPassword`、`webhookUrlMasked`），不通过静态服务暴露；投递记录中的错误文本会替换密码/webhook key 后再保存。
 - 建议使用 OpenCode Console 的 **Read only**（或自定义最小权限）API key；本工具不会调用推理/写入接口。
 
 ## 已知限制

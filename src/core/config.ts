@@ -7,6 +7,7 @@ export interface WorkbenchConfig {
   dataDir: string
   dbPath: string
   accountsPath: string
+  channelsPath: string
   host: string
   port: number
   consoleBaseUrl: string
@@ -51,6 +52,7 @@ export function defaultConfig(overrides: Partial<WorkbenchConfig> = {}): Workben
     dataDir,
     dbPath: path.join(dataDir, 'workbench.db'),
     accountsPath: path.join(dataDir, 'accounts.json'),
+    channelsPath: path.join(dataDir, 'channels.json'),
     host: process.env.OCW_HOST || '127.0.0.1',
     port: Number.isFinite(envPort) && envPort ? (envPort as number) : 4310,
     consoleBaseUrl: (process.env.OCW_CONSOLE_BASE_URL || 'https://opencode.ai/console').replace(/\/+$/, ''),
@@ -63,5 +65,6 @@ export function defaultConfig(overrides: Partial<WorkbenchConfig> = {}): Workben
   const merged = { ...base, ...overrides }
   if (!overrides.dbPath) merged.dbPath = path.join(merged.dataDir, 'workbench.db')
   if (!overrides.accountsPath) merged.accountsPath = path.join(merged.dataDir, 'accounts.json')
+  if (!overrides.channelsPath) merged.channelsPath = path.join(merged.dataDir, 'channels.json')
   return merged
 }

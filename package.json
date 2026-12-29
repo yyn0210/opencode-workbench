@@ -10,7 +10,7 @@
   "scripts": {
     "build": "npm run build:web && npm run build:cli",
     "build:web": "vite build",
-    "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --format=esm --outfile=dist/cli.mjs --external:better-sqlite3",
+    "build:cli": "esbuild src/cli/index.ts --bundle --platform=node --format=esm --outfile=dist/cli.mjs --external:better-sqlite3 --external:nodemailer",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "start": "node dist/cli.mjs serve",
@@ -21,12 +21,14 @@
     "@hono/node-server": "^1.14.0",
     "better-sqlite3": "^12.4.1",
     "hono": "^4.7.0",
+    "nodemailer": "^11.4.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.13.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",

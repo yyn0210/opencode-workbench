@@ -2,11 +2,13 @@ import type { AccountMeta, AccountRef, QuotaSnapshot } from '../core/types'
 import type { Repository } from '../store/repository'
 import type { AdapterRegistry } from '../adapters/registry'
 import type { Poller } from '../scheduler/poller'
+import type { NotificationService } from '../notifications/service'
 
 export interface WorkbenchViewDeps {
   repo: Repository
   registry: AdapterRegistry
   poller: Poller
+  notifications: NotificationService
 }
 
 export interface AccountItem {
@@ -128,6 +130,17 @@ export async function healthResponse(deps: WorkbenchViewDeps & { version?: strin
     const meta = metas.get(a.credentialId)
     if (meta?.workspaceId) workspaceCount += 1
   }
+  let channels: { total: number; enabled: number; selected: number } = { total: 0, enabled: 0, selected: 0 }
+  try {
+    const items = deps.notifications.listChannels()
+    channels = {
+      total: items.length,
+      enabled: items.filter((c) => c.enabled).length,
+      selected: items.filter((c) => c.enabled && c.selected).length,
+    }
+  } catch {
+    // channel store errors must not break health
+  }
   return {
     ok: true,
     version: deps.version ?? '0.1.0',
@@ -140,6 +153,7 @@ export async function healthResponse(deps: WorkbenchViewDeps & { version?: strin
       notifyEnabled: settings.notifyEnabled,
       debugRawSnapshots: settings.debugRawSnapshots,
     },
+    channels,
     now: Date.now(),
   }
 }

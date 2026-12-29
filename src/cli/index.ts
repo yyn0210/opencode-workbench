@@ -56,7 +56,7 @@ function makeConfig(flags: Record<string, string | boolean>): WorkbenchConfig {
 }
 
 function viewDeps(wb: Workbench) {
-  return { repo: wb.repo, registry: wb.registry, poller: wb.poller }
+  return { repo: wb.repo, registry: wb.registry, poller: wb.poller, notifications: wb.notifications }
 }
 
 function statusLine(quotas: QuotasResponse): string {

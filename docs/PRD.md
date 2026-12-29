@@ -2,9 +2,9 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | V0.3（M0 验证回填） |
+| 文档版本 | V0.4（Console API key 模式） |
 | 日期 | 2026-12-29 |
-| 状态 | 已审查修订；M0 已验证（P1）；默认决策待确认 |
+| 状态 | 已审查修订；M1 已归档；V0.4 架构变更为 Console API key 模式 |
 | 产品代号 | OpenCode Workbench（CLI 名：`ocw`） |
 | 工作区 | `D:\workspaces_agents\opencode-workbench` |
 
@@ -771,9 +771,26 @@ export interface QuotaAdapter {
 | 风险与依赖 | 已修订 | 修正 R1/R3；新增 R8（本地服务鉴权）；每个风险均给出对策 |
 | 文档内部一致性 | 已修订 | 统一状态优先级、预算使用率映射、来源标签、章节互引与编号；去除未验证断言 |
 
+## 附录 D：架构变更 —— Console API key 模式（V0.4，2026-12-29）
+
+用户决定把获取 opencode 的信息从本地 CLI/SQLite 整体改为 **OpenCode Console REST API + 只读 API key 账号模式**，本节覆盖 V0.3 中的本地账号发现、本地用量与切换设计：
+
+- **账号 = OpenCode Console API key**（`oc_sk_...`，只读预设）；每个 key 对应一个工作区，可配置多个 key。
+- **数据源（全部 REST）**：
+  - `GET https://opencode.ai/console/api/v2/me`：账号/工作区/身份/权限/scopes（替代本地账号发现）
+  - `GET https://opencode.ai/zen/go/v1/usage`：Go 5h/周/月余量（每个 key 独立）
+  - `GET https://opencode.ai/console/api/policies/current-budgets`：预算（403 按无预算容错；v2 budget-policies/budgets 端点实测 403）
+  - `GET https://opencode.ai/console/api/v2/usage/export?range=7d|30d|90d`：官方每日用量（按 workspace 去重聚合）
+- **移除**：本地 opencode 服务 `/api/credential` 发现、`service.json` Basic auth、`opencode` CLI（`service status` / `auth switch`）、只读 `opencode.db` 本地统计、`switch` 命令。
+- **账号管理**：支持同时配置多个账号，每个账号带自定义**名称**（`name`，未填写时回退工作区名 / key 前缀）；Web 账号页或环境变量（`OCW_CONSOLE_ACCOUNTS`：JSON `[{name,apiKey}]` 或每行 `name=apiKey`；兼容 `OCW_CONSOLE_API_KEY` / `OCW_CONSOLE_API_KEYS`，名称为空时回退工作区名）；支持添加（`{name?, apiKey}`，`/api/v2/me` 校验）、修改名称（`PATCH {name}`）、删除；环境变量账号只读；写接口保留 `X-OCW-Confirm: true`；`/api/accounts/:id/activate` 返回 400（不支持切换）。
+- **存储与安全**：API key 与账号名称保存于本机 `accounts.json`（`{id,name,apiKey,createdAt}`，POSIX 0600）或仅环境变量；key 不写 `workbench.db`、不进 API/SSE/日志/静态资源；新增 `account_meta` 表只存工作区/身份/key 前缀/scopes 等非敏感元数据。
+- **用量页**：范围改为 7d/30d/90d（API 限制，无 24h），不再提供本地 SQLite 统计。
+- 其余章节（F1 账号字段展示、F2 限额总览、F4 告警、F6 安全基线、状态/保留策略）继续适用；F3 的“切换激活”与 F5 的“本地 SQLite 统计”由本节替代。实现与验证见 `README.md`。
+
 *文档结束。*
 
 **变更记录**：
 - V0.1（2026-12-29）：初稿，基于本机 opencode v2.6.6 实测与方案讨论整理。
 - V0.2（2026-12-29）：审查修订——统一切换影响描述（去除“运行中会话不受影响”的未验证断言）；补充 budgets 使用率映射、状态优先级与窗口去重定义；把“本地估算”从额度来源拆分为独立的“本地统计”；补全 Adapter 契约中的 `AccountRef`/`AdapterContext`/`BudgetInfo` 类型；新增数据保留与清理策略（含 `quota_hourly` 降采样表）、workbench 端口与 CLI 命令约定、Host/Origin 与确认标志等安全验收；补充本地服务鉴权不确定性（R8）与 M0 通过/不通过判据；修正北极星与各指标口径、M1 验收范围、M2 周期估计；补全 F1/F2/F3/F4/F5/F6 的可验证验收标准；同步附录 A；按独立验收意见修正降采样粒度、覆盖指标口径、预算 limit=0 规则、账号计数口径与 F6 数据库列表述。
 - V0.3（2026-12-29）：回填 M0 可行性验证结论（P1 逐账号直查可行，见 `docs/spikes/2026-12-29-m0-quota-feasibility.md`）：更新 1.1、4.3、F2、7.1–7.3、10（R1/R8 更新、新增 R9）、11（M0 完成与实测结果、M1 覆盖范围）、12.2（Q1 不触发）、附录 A。
+- V0.4（2026-12-29）：架构变更为 Console API key 模式（用户决定）：账号 = OpenCode Console 只读 API key，支持多账号与自定义账号名称（`OCW_CONSOLE_ACCOUNTS`）；数据源改为 /api/v2/me、/zen/go/v1/usage、/api/policies/current-budgets、/api/v2/usage/export；移除本地 opencode CLI/SQLite/service.json 依赖与 switch 命令；新增 account_meta 与 accounts.json（0600）存储；详见附录 D。

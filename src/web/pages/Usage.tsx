@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, formatTime, type LocalUsage } from '../api'
 
-const RANGES: LocalUsage['range'][] = ['24h', '7d', '30d']
+const RANGES: LocalUsage['range'][] = ['7d', '30d', '90d']
 
 function fmtTokens(t: number): string {
   if (t >= 1_000_000) return `${(t / 1_000_000).toFixed(2)}M`
@@ -16,7 +16,7 @@ export function UsagePage({ tick }: { tick: number }) {
 
   const load = useCallback(async () => {
     try {
-      setData(await api<LocalUsage>(`/api/usage/local?range=${range}`))
+      setData(await api<LocalUsage>(`/api/usage?range=${range}`))
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -33,13 +33,13 @@ export function UsagePage({ tick }: { tick: number }) {
         <div>
           <h2>用量</h2>
           <p className="muted">
-            <span className="badge">本地统计</span> 基于 opencode.db 的 message 数据按 provider 聚合；不是官方额度，不触发额度告警。
+            <span className="badge">官方用量</span> 来自 OpenCode Console Usage Export API（GET /api/v2/usage/export），按 provider / model 聚合每日用量；不是剩余额度，不触发额度告警。
           </p>
         </div>
         <div className="segmented">
           {RANGES.map((r) => (
             <button key={r} className={r === range ? 'active' : ''} onClick={() => setRange(r)}>
-              {r === '24h' ? '近 24 小时' : r === '7d' ? '近 7 天' : '近 30 天'}
+              {r === '7d' ? '近 7 天' : r === '30d' ? '近 30 天' : '近 90 天'}
             </button>
           ))}
         </div>
@@ -73,7 +73,7 @@ export function UsagePage({ tick }: { tick: number }) {
           <div className="panel table-wrap">
             {data.providers.length === 0 ? (
               <div className="muted">
-                {data.available ? '该时间段内没有可用的 assistant 用量数据。' : '无法读取 opencode.db 或 message 表。'}
+                {data.available ? '该时间段内没有官方用量数据。' : '无法读取官方用量数据。'}
               </div>
             ) : (
               <table>
@@ -112,7 +112,7 @@ export function UsagePage({ tick }: { tick: number }) {
               </table>
             )}
           </div>
-          <p className="muted small-note">标签：本地统计 · 只读查询 message 表 · 不触碰 part 表 · 不写入数据库。</p>
+          <p className="muted small-note">来源：OpenCode Console REST API（只读 API key，Usage › Read）· 同一工作区多把 key 自动去重 · 仅展示官方导出的每日汇总。</p>
         </>
       )}
     </div>

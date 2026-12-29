@@ -6,15 +6,11 @@ import { fileURLToPath } from 'node:url'
 export interface WorkbenchConfig {
   dataDir: string
   dbPath: string
+  accountsPath: string
   host: string
   port: number
-  opencodeStateDir: string
-  opencodeDataDir: string
-  opencodeDbPath: string
-  opencodeBaseUrl?: string
-  opencodePassword?: string
-  consoleBaseUrl?: string
-  goBaseUrl?: string
+  consoleBaseUrl: string
+  goBaseUrl: string
   pollIntervalMs: number
   httpUserAgent: string
   requestTimeoutMs: number
@@ -50,21 +46,15 @@ export function projectRoot(): string {
 export function defaultConfig(overrides: Partial<WorkbenchConfig> = {}): WorkbenchConfig {
   const home = homedir()
   const dataDir = overrides.dataDir ?? process.env.OCW_DATA_DIR ?? path.join(home, '.local', 'share', 'opencode-workbench')
-  const opencodeStateDir = overrides.opencodeStateDir ?? process.env.OCW_OPENCODE_STATE_DIR ?? path.join(home, '.local', 'state', 'opencode')
-  const opencodeDataDir = overrides.opencodeDataDir ?? process.env.OCW_OPENCODE_DATA_DIR ?? path.join(home, '.local', 'share', 'opencode')
   const envPort = process.env.OCW_PORT ? Number(process.env.OCW_PORT) : undefined
   const base: WorkbenchConfig = {
     dataDir,
     dbPath: path.join(dataDir, 'workbench.db'),
+    accountsPath: path.join(dataDir, 'accounts.json'),
     host: process.env.OCW_HOST || '127.0.0.1',
     port: Number.isFinite(envPort) && envPort ? (envPort as number) : 4310,
-    opencodeStateDir,
-    opencodeDataDir,
-    opencodeDbPath: process.env.OCW_OPENCODE_DB_PATH || path.join(opencodeDataDir, 'opencode.db'),
-    opencodeBaseUrl: process.env.OCW_OPENCODE_BASE_URL || undefined,
-    opencodePassword: process.env.OCW_OPENCODE_PASSWORD || undefined,
-    consoleBaseUrl: process.env.OCW_CONSOLE_BASE_URL || undefined,
-    goBaseUrl: process.env.OCW_GO_BASE_URL || undefined,
+    consoleBaseUrl: (process.env.OCW_CONSOLE_BASE_URL || 'https://opencode.ai/console').replace(/\/+$/, ''),
+    goBaseUrl: (process.env.OCW_GO_BASE_URL || 'https://opencode.ai').replace(/\/+$/, ''),
     pollIntervalMs: 45000,
     httpUserAgent: 'OpenCode-Workbench/0.1',
     requestTimeoutMs: 15000,
@@ -72,6 +62,6 @@ export function defaultConfig(overrides: Partial<WorkbenchConfig> = {}): Workben
   }
   const merged = { ...base, ...overrides }
   if (!overrides.dbPath) merged.dbPath = path.join(merged.dataDir, 'workbench.db')
-  if (!overrides.opencodeDbPath) merged.opencodeDbPath = path.join(merged.opencodeDataDir, 'opencode.db')
+  if (!overrides.accountsPath) merged.accountsPath = path.join(merged.dataDir, 'accounts.json')
   return merged
 }

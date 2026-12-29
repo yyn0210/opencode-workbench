@@ -1,12 +1,26 @@
 export interface AccountItem {
   credentialId: string
   integrationId: string
+  name: string
   label: string
   credentialType: string
   active: boolean
   firstSeenAt: number
   lastSeenAt: number
   readonly: boolean
+  workspaceId: string | null
+  workspaceName: string | null
+  identity: string | null
+  keyId: string | null
+  keyPrefix: string | null
+  credentialKind: string | null
+  effectiveRole: string | null
+  permissions: string | null
+  scopes: string[]
+  expiresAt: number | null
+  source: 'file' | 'env'
+  lastError: string | null
+  updatedAt: number | null
 }
 
 export interface QuotaMeter {
@@ -38,12 +52,7 @@ export interface QuotaSnapshot {
   error: string | null
 }
 
-export interface QuotaItem {
-  credentialId: string
-  integrationId: string
-  label: string
-  credentialType: string
-  active: boolean
+export interface QuotaItem extends AccountItem {
   supported: boolean
   snapshot: QuotaSnapshot | null
   stale: boolean
@@ -97,7 +106,8 @@ export interface PollState {
 export interface HealthResponse {
   ok: boolean
   version: string
-  opencode: { connected: boolean; baseUrl: string | null; version: string | null; error: string | null }
+  mode: string
+  accounts: { total: number; withWorkspace: number }
   adapters: PollState[]
   poller: { running: boolean; intervalMs: number; lastPollAt: number | null; nextPollAt: number | null }
   settings: WorkbenchSettings
@@ -124,7 +134,7 @@ export interface LocalUsageProvider {
 }
 
 export interface LocalUsage {
-  range: '24h' | '7d' | '30d'
+  range: '7d' | '30d' | '90d'
   from: number
   to: number
   label: string

@@ -1,7 +1,7 @@
 import type { WorkbenchConfig } from '../core/config'
 import { QuotaFetchError } from '../core/errors'
 import type { AccountRef, AdapterCredential, QuotaAdapter, QuotaSnapshot } from '../core/types'
-import type { OpenCodeBridge } from '../opencode/bridge'
+import type { AccountService } from '../accounts/service'
 import type { Repository } from '../store/repository'
 import type { EventBus } from '../server/sse'
 import type { AlertEngine } from '../alerts/engine'
@@ -10,7 +10,7 @@ import type { AdapterRegistry } from '../adapters/registry'
 export interface PollerDeps {
   config: WorkbenchConfig
   repo: Repository
-  bridge: OpenCodeBridge
+  accounts: AccountService
   registry: AdapterRegistry
   events: EventBus
   engine: AlertEngine
@@ -147,15 +147,14 @@ export class Poller {
 
     let accounts: AccountRef[]
     try {
-      const result = await this.deps.bridge.syncAccounts(this.deps.repo)
-      accounts = result.accounts
+      accounts = await this.deps.accounts.syncAll()
     } catch {
       accounts = this.deps.repo.listAccounts()
     }
 
     const targets: { account: AccountRef; adapter: QuotaAdapter; credential: AdapterCredential | null }[] = []
     for (const account of accounts) {
-      const credential = this.deps.bridge.getCachedCredential(account.credentialId)
+      const credential = this.deps.accounts.getCredential(account.credentialId)
       const adapter = this.deps.registry.find(account, credential)
       if (adapter) targets.push({ account, adapter, credential })
     }

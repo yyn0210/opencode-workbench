@@ -1,7 +1,6 @@
-import type { WorkbenchConfig } from '../core/config'
 import type { AccountRef, AdapterCredential, QuotaAdapter } from '../core/types'
-import { OpencodeGoAdapter } from './opencode-go'
-import { OpencodeConsoleAdapter } from './opencode-console'
+import type { ConsoleApiClient } from '../console/client'
+import { ConsoleKeyAdapter } from './opencode-console'
 
 export class AdapterRegistry {
   constructor(private readonly adapters: QuotaAdapter[]) {}
@@ -19,14 +18,6 @@ export class AdapterRegistry {
   }
 }
 
-export function createDefaultAdapters(config: WorkbenchConfig): QuotaAdapter[] {
-  const timeoutMs = config.requestTimeoutMs
-  return [
-    new OpencodeGoAdapter({ baseUrl: config.goBaseUrl, timeoutMs }),
-    new OpencodeConsoleAdapter({
-      consoleBaseUrl: config.consoleBaseUrl,
-      goBaseUrl: config.goBaseUrl,
-      timeoutMs,
-    }),
-  ]
+export function createDefaultAdapters(client: ConsoleApiClient): QuotaAdapter[] {
+  return [new ConsoleKeyAdapter(client)]
 }

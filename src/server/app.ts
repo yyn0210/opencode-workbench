@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { AlertRuleInput } from '../core/types'
 import type { WorkbenchCore } from './workbench'
-import { authErrorMessage } from '../core/errors'
+import { AccountServiceError } from '../accounts/service'
+import { normalizeUsageRange } from '../console/usage'
 import { alertEventsResponse, accountsResponse, healthResponse, quotasResponse } from './views'
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
@@ -44,6 +45,11 @@ function confirmed(c: { req: { header: (name: string) => string | undefined } })
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message
   return String(error)
+}
+
+function accountError(c: any, error: unknown): Response {
+  if (error instanceof AccountServiceError) return c.json({ error: error.message }, error.status as any)
+  return c.json({ error: errorMessage(error) }, 500)
 }
 
 function serveStatic(c: any, webDistDir: string): Response {
@@ -99,12 +105,7 @@ export function createApp(core: WorkbenchCore): Hono {
     await next()
   })
 
-  const deps = () => ({
-    repo: core.repo,
-    bridge: core.bridge,
-    registry: core.registry,
-    poller: core.poller,
-  })
+  const deps = () => ({ repo: core.repo, registry: core.registry, poller: core.poller })
 
   app.get('/api/health', async (c) => {
     return c.json(await healthResponse(deps()))
@@ -112,97 +113,77 @@ export function createApp(core: WorkbenchCore): Hono {
 
   app.get('/api/accounts', async (c) => {
     try {
-      await core.bridge.syncAccounts(core.repo)
+      await core.accounts.syncAll()
     } catch (error) {
-      return c.json({ error: `无法发现 opencode 账号：${errorMessage(error)}` }, 503)
+      return accountError(c, error)
     }
     return c.json(accountsResponse(core.repo))
   })
 
   app.post('/api/accounts/sync', async (c) => {
     try {
-      await core.bridge.syncAccounts(core.repo)
+      await core.accounts.syncAll()
       core.events.emit('account.changed', { action: 'synced' })
     } catch (error) {
-      return c.json({ error: `无法同步 opencode 账号：${errorMessage(error)}` }, 503)
+      return accountError(c, error)
     }
     return c.json(accountsResponse(core.repo))
   })
 
-  app.post('/api/accounts/:id/activate', async (c) => {
+  app.post('/api/accounts', async (c) => {
     if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
-    const id = c.req.param('id')
-    try {
-      await core.bridge.syncAccounts(core.repo).catch(() => null)
-    } catch {
-      // ignore; fall back to stored account
-    }
-    const account = core.repo.getAccount(id)
-    if (!account) return c.json({ error: `账号不存在：${id}` }, 404)
-    if (account.readonly || account.credentialType === 'environment') {
-      return c.json({ error: 'environment 类型账号为只读，不能切换' }, 400)
-    }
-    try {
-      await core.bridge.activate(account.credentialId, account.integrationId, account.label)
-    } catch (error) {
-      return c.json({ error: `切换失败：${errorMessage(error)}` }, 502)
-    }
-    await core.bridge.syncAccounts(core.repo).catch(() => null)
-    core.events.emit('account.changed', { action: 'activated', credentialId: account.credentialId })
-    void core.poller.refreshNow().catch(() => undefined)
-    return c.json({
-      ok: true,
-      item: core.repo.getAccount(account.credentialId),
-      message: '已切换；对新会话生效，可能影响正在运行的会话（以 opencode 实际行为为准）',
-    })
-  })
-
-  app.patch('/api/accounts/:id', async (c) => {
-    if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
-    const id = c.req.param('id')
     let body: unknown
     try {
       body = await c.req.json()
     } catch {
       return c.json({ error: '请求体必须是 JSON' }, 400)
     }
-    const label = (body as { label?: unknown })?.label
-    if (typeof label !== 'string' || !label.trim() || label.trim().length > 100) {
-      return c.json({ error: 'label 必须为 1–100 字符的非空字符串' }, 400)
-    }
-    await core.bridge.syncAccounts(core.repo).catch(() => null)
-    const account = core.repo.getAccount(id)
-    if (!account) return c.json({ error: `账号不存在：${id}` }, 404)
-    if (account.readonly || account.credentialType === 'environment') {
-      return c.json({ error: 'environment 类型账号为只读，不能改名' }, 400)
-    }
     try {
-      await core.bridge.rename(account.credentialId, label.trim())
+      const { account } = await core.accounts.addAccount(body as { name?: unknown; label?: unknown; apiKey?: unknown })
+      const items = accountsResponse(core.repo).items
+      const item = items.find((i) => i.credentialId === account.credentialId)
+      core.events.emit('account.changed', { action: 'added', credentialId: account.credentialId })
+      void core.poller.refreshNow().catch(() => undefined)
+      return c.json({ ok: true, item })
     } catch (error) {
-      return c.json({ error: `改名失败：${errorMessage(error)}` }, 502)
+      return accountError(c, error)
     }
-    await core.bridge.syncAccounts(core.repo).catch(() => null)
-    core.events.emit('account.changed', { action: 'renamed', credentialId: account.credentialId })
-    return c.json({ ok: true, item: core.repo.getAccount(account.credentialId) })
+  })
+
+  app.patch('/api/accounts/:id', async (c) => {
+    if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400)
+    }
+    const id = c.req.param('id')
+    const b = body as { name?: unknown; label?: unknown }
+    try {
+      const { account } = await core.accounts.renameAccount(id, b?.name ?? b?.label)
+      const item = accountsResponse(core.repo).items.find((i) => i.credentialId === account.credentialId)
+      core.events.emit('account.changed', { action: 'renamed', credentialId: account.credentialId })
+      return c.json({ ok: true, item })
+    } catch (error) {
+      return accountError(c, error)
+    }
   })
 
   app.delete('/api/accounts/:id', async (c) => {
     if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
     const id = c.req.param('id')
-    await core.bridge.syncAccounts(core.repo).catch(() => null)
-    const account = core.repo.getAccount(id)
-    if (!account) return c.json({ error: `账号不存在：${id}` }, 404)
-    if (account.readonly || account.credentialType === 'environment') {
-      return c.json({ error: 'environment 类型账号为只读，不能删除' }, 400)
-    }
     try {
-      await core.bridge.remove(account.credentialId)
+      await core.accounts.removeAccount(id)
     } catch (error) {
-      return c.json({ error: `删除失败：${errorMessage(error)}` }, 502)
+      return accountError(c, error)
     }
-    await core.bridge.syncAccounts(core.repo).catch(() => null)
-    core.events.emit('account.changed', { action: 'deleted', credentialId: account.credentialId })
+    core.events.emit('account.changed', { action: 'deleted', credentialId: id })
     return c.json({ ok: true })
+  })
+
+  app.post('/api/accounts/:id/activate', (c) => {
+    return c.json({ error: 'Console API key 账号模式不支持切换激活账号' }, 400)
   })
 
   app.get('/api/quotas', (c) => c.json(quotasResponse(deps())))
@@ -216,12 +197,15 @@ export function createApp(core: WorkbenchCore): Hono {
     return c.json(quotasResponse(deps()))
   })
 
-  app.get('/api/usage/local', (c) => {
+  app.get('/api/usage', async (c) => {
     const raw = c.req.query('range') ?? '7d'
-    if (raw !== '24h' && raw !== '7d' && raw !== '30d') {
-      return c.json({ error: 'range 必须是 24h、7d 或 30d' }, 400)
+    const range = normalizeUsageRange(raw)
+    if (!range) return c.json({ error: 'range 必须是 7d、30d 或 90d' }, 400)
+    try {
+      return c.json(await core.aggregateUsage(range))
+    } catch (error) {
+      return c.json({ error: `用量查询失败：${errorMessage(error)}` }, 500)
     }
-    return c.json(core.aggregateLocalUsage(raw))
   })
 
   app.get('/api/alerts/rules', (c) => c.json({ items: core.repo.listAlertRules() }))
@@ -334,7 +318,6 @@ export function createApp(core: WorkbenchCore): Hono {
 
   app.onError((error, c) => {
     const message = errorMessage(error)
-    if (message.includes('api_key_expired')) return c.json({ error: authErrorMessage(message) }, 500)
     return c.json({ error: message }, 500)
   })
 

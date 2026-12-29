@@ -13,6 +13,11 @@ export interface RunningServer {
 
 export async function startWorkbenchServer(config: WorkbenchConfig): Promise<RunningServer> {
   const workbench = createWorkbench({ config })
+  try {
+    await workbench.accounts.syncAll()
+  } catch {
+    // store errors are reported per request; start the server anyway
+  }
   let resolveInfo: (port: number) => void = () => undefined
   const infoPromise = new Promise<number>((resolve) => {
     resolveInfo = resolve

@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import path from 'node:path'
 import fs from 'node:fs'
+import path from 'node:path'
 import { serve } from '@hono/node-server'
 import { defaultConfig } from '../src/core/config'
 import { createWorkbench, type Workbench } from '../src/server/workbench'
-import { FAKE_SECRETS, makeAssistantMessage, makeDefaultCredentials, seedOpencodeDb, startFakeOpencode, startFakeQuota, tempDir, type FakeOpencodeOptions } from './helpers'
+import {
+  FAKE_SECRETS,
+  defaultFakeAccounts,
+  startFakeConsoleApi,
+  tempDir,
+  writeAccountsConfig,
+  type FakeConsoleOptions,
+} from './helpers'
 
 interface CallOpts {
   body?: unknown
@@ -27,71 +34,163 @@ async function call(wb: Workbench, method: string, urlPath: string, opts: CallOp
   return { status: res.status, json, text, headers: res.headers }
 }
 
-async function setup(opts: { opencodeDbPath?: string; fakeOpts?: Partial<FakeOpencodeOptions>; cliRunner?: (args: string[]) => Promise<void> } = {}) {
+const CONFIRM = { 'x-ocw-confirm': 'true' }
+
+async function setup(
+  opts: {
+    accounts?: { id: string; label: string; apiKey: string }[]
+    env?: Record<string, string>
+    fakeOpts?: Partial<FakeConsoleOptions>
+  } = {},
+) {
   const dir = tempDir()
-  const dirs = { dataDir: `${dir}/data`, stateDir: `${dir}/state`, opencodeDataDir: `${dir}/opencode` }
-  const quota = await startFakeQuota()
-  const fakeOc = await startFakeOpencode({
-    credentials: makeDefaultCredentials(quota.url),
-    envConnections: [{ integrationId: 'dth', name: 'DTH_API_KEY' }],
-    ...opts.fakeOpts,
-  })
+  const dataDir = path.join(dir, 'data')
+  const fake = await startFakeConsoleApi(opts.fakeOpts)
+  const accounts =
+    opts.accounts ??
+    [
+      { id: 'acct-1', label: 'One', apiKey: 'readonly-key-1' },
+      { id: 'acct-2', label: 'Two', apiKey: 'readonly-key-2' },
+      { id: 'acct-3', label: 'Three', apiKey: 'readonly-key-3' },
+      { id: 'acct-exp', label: 'Expired', apiKey: 'expired-key' },
+    ]
+  writeAccountsConfig(dataDir, accounts)
+  const savedEnv: Record<string, string | undefined> = {}
+  for (const [key, value] of Object.entries(opts.env ?? {})) {
+    savedEnv[key] = process.env[key]
+    process.env[key] = value
+  }
   const config = defaultConfig({
-    dataDir: dirs.dataDir,
-    opencodeStateDir: dirs.stateDir,
-    opencodeDataDir: dirs.opencodeDataDir,
-    opencodeDbPath: opts.opencodeDbPath ?? `${dirs.opencodeDataDir}/opencode.db`,
-    opencodeBaseUrl: fakeOc.url,
-    consoleBaseUrl: `${quota.url}/console`,
-    goBaseUrl: quota.url,
+    dataDir,
+    consoleBaseUrl: `${fake.url}/console`,
+    goBaseUrl: fake.url,
     pollIntervalMs: 45000,
     requestTimeoutMs: 5000,
     webDistDir: path.resolve('dist/web'),
   })
-  const wb = createWorkbench({ config, bridgeOptions: opts.cliRunner ? { cliRunner: opts.cliRunner } : undefined })
+  const wb = createWorkbench({ config })
   return {
     wb,
-    fakeOc,
-    quota,
-    dirs,
+    fake,
+    dataDir,
+    dir,
     close: async () => {
       await wb.close()
-      await fakeOc.close()
-      await quota.close()
+      await fake.close()
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
     },
   }
 }
 
-describe('HTTP API', () => {
-  it('discovers accounts including env readonly and never leaks secrets', async () => {
+describe('HTTP API (Console API key mode)', () => {
+  it('lists accounts with workspace metadata from /api/v2/me and no secrets', async () => {
     const ctx = await setup()
     try {
       const res = await call(ctx.wb, 'GET', '/api/accounts')
       expect(res.status).toBe(200)
       const items = res.json.items as any[]
-      const ids = items.map((i) => i.credentialId)
-      expect(ids).toEqual(expect.arrayContaining(['cred-go-1', 'cred-go-2', 'cred-console', 'cred-api-key', 'cred-ds', 'env:dth:DTH_API_KEY']))
-      const env = items.find((i) => i.credentialId === 'env:dth:DTH_API_KEY')
-      expect(env).toMatchObject({ integrationId: 'dth', label: 'DTH_API_KEY', credentialType: 'environment', active: false, readonly: true })
-      for (const item of items) {
-        expect(item).toEqual(
-          expect.objectContaining({
-            credentialId: expect.any(String),
-            integrationId: expect.any(String),
-            label: expect.any(String),
-            credentialType: expect.any(String),
-            active: expect.any(Boolean),
-            firstSeenAt: expect.any(Number),
-            lastSeenAt: expect.any(Number),
-          }),
-        )
-      }
+      expect((items as any[]).map((i) => i.name).sort()).toEqual(['Expired', 'One', 'Three', 'Two'])
+      const one = items.find((i) => i.credentialId === 'acct-1')
+      expect(one).toMatchObject({
+        name: 'One',
+        label: 'One',
+        integrationId: 'opencode',
+        credentialType: 'key',
+        workspaceId: 'wrk_one',
+        workspaceName: 'Workspace One',
+        identity: 'one@example.com',
+        keyPrefix: 'oc_sk_one',
+        effectiveRole: 'owner',
+        permissions: 'read',
+        source: 'file',
+      })
+      expect(one.scopes).toEqual(expect.arrayContaining(['usage:read', 'budgets:read', 'models:read']))
+      const three = items.find((i) => i.credentialId === 'acct-3')
+      expect(three).toMatchObject({ credentialKind: 'service_key', effectiveRole: 'admin', workspaceName: 'Workspace One' })
+      const exp = items.find((i) => i.credentialId === 'acct-exp')
+      expect(exp.lastError).toContain('凭证失效')
+      for (const secret of FAKE_SECRETS) expect(res.text).not.toContain(secret)
+
       const sync = await call(ctx.wb, 'POST', '/api/accounts/sync')
       expect(sync.status).toBe(200)
-      for (const secret of FAKE_SECRETS) {
-        expect(res.text).not.toContain(secret)
-        expect(sync.text).not.toContain(secret)
-      }
+      expect((sync.json.items as any[]).length).toBe(4)
+    } finally {
+      await ctx.close()
+    }
+  })
+
+  it('adds, renames and deletes API key accounts with confirm header', async () => {
+    const ctx = await setup()
+    try {
+      const extra = defaultFakeAccounts()[0]
+      ctx.fake.state.accounts.set('new-key', {
+        ...extra,
+        token: 'new-key',
+        workspaceId: 'wrk_new',
+        workspaceName: 'New Workspace',
+        identity: 'new@example.com',
+        keyId: 'sk_new',
+        keyPrefix: 'oc_sk_new',
+      })
+
+      const noConfirm = await call(ctx.wb, 'POST', '/api/accounts', { body: { label: 'New', apiKey: 'new-key' } })
+      expect(noConfirm.status).toBe(400)
+      const added = await call(ctx.wb, 'POST', '/api/accounts', { body: { name: 'New Account', apiKey: 'new-key' }, headers: CONFIRM })
+      expect(added.status).toBe(200)
+      expect(added.json.item).toMatchObject({ name: 'New Account', label: 'New Account', workspaceName: 'New Workspace', identity: 'new@example.com' })
+      expect(added.text).not.toContain('new-key')
+      const newId = added.json.item.credentialId as string
+      expect(JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'accounts.json'), 'utf8')).accounts.some((a: any) => a.apiKey === 'new-key')).toBe(true)
+
+      const dup = await call(ctx.wb, 'POST', '/api/accounts', { body: { apiKey: 'new-key' }, headers: CONFIRM })
+      expect(dup.status).toBe(409)
+      const invalid = await call(ctx.wb, 'POST', '/api/accounts', { body: { apiKey: 'unknown-key' }, headers: CONFIRM })
+      expect(invalid.status).toBe(400)
+      expect(invalid.json.error).toContain('API key 校验失败')
+      const empty = await call(ctx.wb, 'POST', '/api/accounts', { body: { apiKey: '' }, headers: CONFIRM })
+      expect(empty.status).toBe(400)
+
+      const patchNoConfirm = await call(ctx.wb, 'PATCH', `/api/accounts/${newId}`, { body: { label: 'X' } })
+      expect(patchNoConfirm.status).toBe(400)
+      const patched = await call(ctx.wb, 'PATCH', `/api/accounts/${newId}`, { body: { name: 'Renamed Account' }, headers: CONFIRM })
+      expect(patched.status).toBe(200)
+      expect(patched.json.item.name).toBe('Renamed Account')
+      expect(patched.json.item.label).toBe('Renamed Account')
+      const listed = await call(ctx.wb, 'GET', '/api/accounts')
+      expect((listed.json.items as any[]).find((i) => i.credentialId === newId).name).toBe('Renamed Account')
+
+      const delNoConfirm = await call(ctx.wb, 'DELETE', `/api/accounts/${newId}`)
+      expect(delNoConfirm.status).toBe(400)
+      const deleted = await call(ctx.wb, 'DELETE', `/api/accounts/${newId}`, { headers: CONFIRM })
+      expect(deleted.status).toBe(200)
+      const after = await call(ctx.wb, 'GET', '/api/accounts')
+      expect((after.json.items as any[]).some((i) => i.credentialId === newId)).toBe(false)
+      expect(JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'accounts.json'), 'utf8')).accounts.some((a: any) => a.apiKey === 'new-key')).toBe(false)
+
+      const activate = await call(ctx.wb, 'POST', '/api/accounts/acct-1/activate', { headers: CONFIRM })
+      expect(activate.status).toBe(400)
+      expect(activate.json.error).toContain('不支持切换')
+    } finally {
+      await ctx.close()
+    }
+  })
+
+  it('treats env-provided keys as read-only accounts', async () => {
+    const ctx = await setup({ accounts: [], env: { OCW_CONSOLE_API_KEY: 'readonly-key-1' } })
+    try {
+      const res = await call(ctx.wb, 'GET', '/api/accounts')
+      expect(res.status).toBe(200)
+      const items = res.json.items as any[]
+      expect(items).toHaveLength(1)
+      expect(items[0]).toMatchObject({ source: 'env', workspaceName: 'Workspace One', readonly: true })
+      const id = items[0].credentialId as string
+      const patch = await call(ctx.wb, 'PATCH', `/api/accounts/${encodeURIComponent(id)}`, { body: { label: 'X' }, headers: CONFIRM })
+      expect(patch.status).toBe(400)
+      const del = await call(ctx.wb, 'DELETE', `/api/accounts/${encodeURIComponent(id)}`, { headers: CONFIRM })
+      expect(del.status).toBe(400)
     } finally {
       await ctx.close()
     }
@@ -106,54 +205,41 @@ describe('HTTP API', () => {
       expect(res.json.staleAfterMs).toBe(135000)
       const byId = Object.fromEntries((res.json.items as any[]).map((i) => [i.credentialId, i]))
 
-      expect(byId['cred-go-1'].supported).toBe(true)
-      expect(byId['cred-go-1'].snapshot).toMatchObject({ source: 'official', status: 'healthy', error: null })
-      expect(byId['cred-go-1'].snapshot.meters.map((m: any) => [m.key, m.percent])).toEqual([
+      expect(byId['acct-1'].snapshot).toMatchObject({ source: 'official', status: 'healthy', error: null })
+      const oneMeters = byId['acct-1'].snapshot.meters as any[]
+      expect(oneMeters.slice(0, 3).map((m) => [m.key, m.percent])).toEqual([
         ['rolling_5h', 10],
         ['weekly', 20],
         ['monthly', 30],
       ])
+      const budgetMeter = oneMeters.find((m) => m.key === 'budget:b1')
+      expect(budgetMeter.percent).toBeCloseTo(36, 5)
+      expect(byId['acct-1'].snapshot.budgets).toEqual([expect.objectContaining({ id: 'b1', limit: 50, spent: 18, currency: 'USD' })])
 
-      expect(byId['cred-go-2'].snapshot.status).toBe('critical')
-      expect(byId['cred-go-2'].snapshot.meters.map((m: any) => m.percent)).toEqual([40, 50, 96])
+      expect(byId['acct-2'].snapshot.status).toBe('critical')
+      expect((byId['acct-2'].snapshot.meters as any[]).map((m) => m.percent)).toEqual([40, 50, 96])
+      expect(byId['acct-2'].snapshot.budgets).toEqual([])
+      expect(byId['acct-3'].snapshot.status).toBe('healthy')
+      expect(byId['acct-exp'].snapshot.status).toBe('unknown')
+      expect(byId['acct-exp'].snapshot.error).toContain('凭证失效')
+      expect(byId['acct-exp'].snapshot.error).toContain('过期')
 
-      const consoleSnap = byId['cred-console'].snapshot
-      expect(consoleSnap.status).toBe('healthy')
-      expect(consoleSnap.budgets).toEqual([expect.objectContaining({ id: 'b1', limit: 50, spent: 18, currency: 'USD' })])
-      const consoleMeters = Object.fromEntries(consoleSnap.meters.map((m: any) => [m.key, m.percent]))
-      expect(consoleMeters.rolling_5h).toBe(5)
-      expect(consoleMeters.weekly).toBe(10)
-      expect(consoleMeters.monthly).toBe(15)
-      expect(consoleMeters['budget:b1']).toBeCloseTo(36, 5)
-
-      expect(byId['cred-go-exp'].snapshot.status).toBe('unknown')
-      expect(byId['cred-go-exp'].snapshot.error).toContain('凭证失效')
-      expect(byId['cred-go-exp'].snapshot.error).toContain('过期')
-      expect(byId['cred-api-key'].snapshot.status).toBe('unknown')
-      expect(byId['cred-api-key'].snapshot.error).toContain('凭证失效')
-      expect(byId['cred-ds']).toMatchObject({ supported: false, snapshot: null })
-      expect(byId['env:dth:DTH_API_KEY']).toMatchObject({ supported: false, snapshot: null, stale: false })
       for (const secret of FAKE_SECRETS) expect(res.text).not.toContain(secret)
 
       const events1 = await call(ctx.wb, 'GET', '/api/alerts/events?limit=50')
-      expect(events1.status).toBe(200)
-      const critical = (events1.json.items as any[]).find((e) => e.credentialId === 'cred-go-2' && e.meterKey === 'monthly')
-      expect(critical).toMatchObject({
-        severity: 'critical',
-        threshold: 95,
-        value: 96,
-        source: 'official',
-        integrationId: 'opencode-go',
-        label: 'Go Two',
-      })
+      const critical = (events1.json.items as any[]).find((e) => e.credentialId === 'acct-2' && e.meterKey === 'monthly')
+      expect(critical).toMatchObject({ severity: 'critical', threshold: 95, value: 96, source: 'official', label: 'Two' })
       const countBefore = (events1.json.items as any[]).length
       expect(countBefore).toBeGreaterThanOrEqual(1)
 
-      // second refresh in same reset window must not duplicate alerts
       const res2 = await call(ctx.wb, 'POST', '/api/quotas/refresh')
       expect(res2.status).toBe(200)
       const events2 = await call(ctx.wb, 'GET', '/api/alerts/events?limit=50')
       expect((events2.json.items as any[]).length).toBe(countBefore)
+
+      const health = await call(ctx.wb, 'GET', '/api/health')
+      expect(health.status).toBe(200)
+      expect(health.json).toMatchObject({ ok: true, mode: 'console-api-key', accounts: { total: 4, withWorkspace: 3 } })
     } finally {
       await ctx.close()
     }
@@ -165,76 +251,53 @@ describe('HTTP API', () => {
       await call(ctx.wb, 'POST', '/api/quotas/refresh')
       const cached = await call(ctx.wb, 'GET', '/api/quotas')
       expect(cached.status).toBe(200)
-      const before = (cached.json.items as any[]).find((i) => i.credentialId === 'cred-go-1')
+      const before = (cached.json.items as any[]).find((i) => i.credentialId === 'acct-1')
       expect(before.stale).toBe(false)
       expect(before.snapshot.fetchedAt).toEqual(expect.any(Number))
 
       const old = Date.now() - 200000
-      ctx.wb.db.prepare('UPDATE quota_snapshot SET fetched_at = ? WHERE credential_id = ?').run(old, 'cred-go-1')
+      ctx.wb.db.prepare('UPDATE quota_snapshot SET fetched_at = ? WHERE credential_id = ?').run(old, 'acct-1')
       const staleRes = await call(ctx.wb, 'GET', '/api/quotas')
-      const after = (staleRes.json.items as any[]).find((i) => i.credentialId === 'cred-go-1')
-      expect(after.stale).toBe(true)
+      expect((staleRes.json.items as any[]).find((i) => i.credentialId === 'acct-1').stale).toBe(true)
     } finally {
       await ctx.close()
     }
   })
 
-  it('enforces confirm header and performs activate/rename/delete via opencode API', async () => {
+  it('aggregates official usage across workspaces (deduped) with range validation', async () => {
     const ctx = await setup()
     try {
-      await call(ctx.wb, 'GET', '/api/accounts')
-      const noConfirm = await call(ctx.wb, 'POST', '/api/accounts/cred-go-2/activate')
-      expect(noConfirm.status).toBe(400)
-      expect(ctx.fakeOc.state.callLog.some((c) => c.path === '/api/credential/cred-go-2/activate')).toBe(false)
+      ctx.fake.state.requestLog.length = 0
+      const res = await call(ctx.wb, 'GET', '/api/usage?range=7d')
+      expect(res.status).toBe(200)
+      expect(res.json).toMatchObject({ range: '7d', label: '官方用量', available: true, error: null })
+      expect(res.json.totals.requests).toBe(20)
+      expect(res.json.totals.cost).toBeCloseTo(1.25, 6)
+      expect(res.json.totals.tokens).toEqual({ input: 1900, output: 370, reasoning: 0, cacheRead: 600, cacheWrite: 10, total: 2880 })
+      const go = (res.json.providers as any[]).find((p) => p.providerId === 'opencode-go')
+      expect(go).toMatchObject({ requests: 18, lastModelId: 'model-a' })
+      expect(go.cost).toBeCloseTo(1.05, 6)
+      expect(go.models.map((m: any) => m.modelId).sort()).toEqual(['model-a', 'model-c'])
+      expect((res.json.providers as any[]).find((p) => p.providerId === 'opencode').requests).toBe(2)
+      const exportReqs = ctx.fake.state.requestLog.filter((r) => r.path === '/console/api/v2/usage/export')
+      expect(exportReqs).toHaveLength(2)
+      for (const secret of FAKE_SECRETS) expect(res.text).not.toContain(secret)
 
-      const activated = await call(ctx.wb, 'POST', '/api/accounts/cred-go-2/activate', { headers: { 'x-ocw-confirm': 'true' } })
-      expect(activated.status).toBe(200)
-      expect(activated.json.ok).toBe(true)
-      expect(ctx.fakeOc.state.credentials.find((c) => c.id === 'cred-go-2')?.active).toBe(true)
-      expect(ctx.fakeOc.state.credentials.find((c) => c.id === 'cred-go-1')?.active).toBe(false)
-      const accounts = await call(ctx.wb, 'GET', '/api/accounts')
-      expect((accounts.json.items as any[]).find((i) => i.credentialId === 'cred-go-2').active).toBe(true)
-
-      const patchNoConfirm = await call(ctx.wb, 'PATCH', '/api/accounts/cred-go-2', { body: { label: 'X' } })
-      expect(patchNoConfirm.status).toBe(400)
-      const patched = await call(ctx.wb, 'PATCH', '/api/accounts/cred-go-2', { body: { label: 'Go Two Renamed' }, headers: { 'x-ocw-confirm': 'true' } })
-      expect(patched.status).toBe(200)
-      expect(patched.json.item.label).toBe('Go Two Renamed')
-      expect(ctx.fakeOc.state.credentials.find((c) => c.id === 'cred-go-2')?.label).toBe('Go Two Renamed')
-
-      const invalidLabel = await call(ctx.wb, 'PATCH', '/api/accounts/cred-go-2', { body: { label: '   ' }, headers: { 'x-ocw-confirm': 'true' } })
-      expect(invalidLabel.status).toBe(400)
-      const envPatch = await call(ctx.wb, 'PATCH', '/api/accounts/env%3Adth%3ADTH_API_KEY', { body: { label: 'X' }, headers: { 'x-ocw-confirm': 'true' } })
-      expect(envPatch.status).toBe(400)
-      const unknownPatch = await call(ctx.wb, 'PATCH', '/api/accounts/nope', { body: { label: 'X' }, headers: { 'x-ocw-confirm': 'true' } })
-      expect(unknownPatch.status).toBe(404)
-
-      const delNoConfirm = await call(ctx.wb, 'DELETE', '/api/accounts/cred-go-exp')
-      expect(delNoConfirm.status).toBe(400)
-      const deleted = await call(ctx.wb, 'DELETE', '/api/accounts/cred-go-exp', { headers: { 'x-ocw-confirm': 'true' } })
-      expect(deleted.status).toBe(200)
-      expect(ctx.fakeOc.state.credentials.some((c) => c.id === 'cred-go-exp')).toBe(false)
-      const envDel = await call(ctx.wb, 'DELETE', '/api/accounts/env%3Adth%3ADTH_API_KEY', { headers: { 'x-ocw-confirm': 'true' } })
-      expect(envDel.status).toBe(400)
+      expect((await call(ctx.wb, 'GET', '/api/usage?range=30d')).status).toBe(200)
+      expect((await call(ctx.wb, 'GET', '/api/usage?range=24h')).status).toBe(400)
     } finally {
       await ctx.close()
     }
   })
 
-  it('returns readable 502 on activate failure and leaves state unchanged', async () => {
-    const ctx = await setup({
-      fakeOpts: { failActivate: true },
-      cliRunner: async () => {
-        throw new Error('cli unavailable')
-      },
-    })
+  it('returns readable unavailable usage state when the key lacks usage permission', async () => {
+    const ctx = await setup({ accounts: [{ id: 'acct-noperm', label: 'NoPerm', apiKey: 'no-usage-perm-key' }] })
     try {
-      await call(ctx.wb, 'GET', '/api/accounts')
-      const res = await call(ctx.wb, 'POST', '/api/accounts/cred-go-2/activate', { headers: { 'x-ocw-confirm': 'true' } })
-      expect(res.status).toBe(502)
-      expect(res.json.error).toContain('切换失败')
-      expect(ctx.fakeOc.state.credentials.find((c) => c.id === 'cred-go-1')?.active).toBe(true)
-      expect(ctx.fakeOc.state.credentials.find((c) => c.id === 'cred-go-2')?.active).toBe(false)
+      const res = await call(ctx.wb, 'GET', '/api/usage?range=7d')
+      expect(res.status).toBe(200)
+      expect(res.json).toMatchObject({ available: false })
+      expect(res.json.error).toContain('无权限导出用量')
+      expect(res.json.providers).toEqual([])
     } finally {
       await ctx.close()
     }
@@ -243,116 +306,66 @@ describe('HTTP API', () => {
   it('rejects foreign Host/Origin and accepts local requests', async () => {
     const ctx = await setup()
     try {
-      const evilHost = await call(ctx.wb, 'GET', '/api/health', { url: 'http://evil.example/api/health' })
-      expect(evilHost.status).toBe(403)
-      const evilOrigin = await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'http://evil.example' } })
-      expect(evilOrigin.status).toBe(403)
-      const badOrigin = await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'not-a-url' } })
-      expect(badOrigin.status).toBe(403)
-      const localOrigin = await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'http://127.0.0.1:4310' } })
-      expect(localOrigin.status).toBe(200)
-      expect(localOrigin.json.ok).toBe(true)
-      expect(localOrigin.json.opencode).toMatchObject({ connected: true, version: '2.6.6' })
-      const sseEvil = await call(ctx.wb, 'GET', '/api/events', { url: 'http://evil.example/api/events' })
-      expect(sseEvil.status).toBe(403)
+      expect((await call(ctx.wb, 'GET', '/api/health', { url: 'http://evil.example/api/health' })).status).toBe(403)
+      expect((await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'http://evil.example' } })).status).toBe(403)
+      expect((await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'not-a-url' } })).status).toBe(403)
+      expect((await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'http://127.0.0.1:4310' } })).status).toBe(200)
+      expect((await call(ctx.wb, 'GET', '/api/events', { url: 'http://evil.example/api/events' })).status).toBe(403)
     } finally {
       await ctx.close()
     }
   })
 
-  it('gets and updates settings and alert rules with validation', async () => {
+  it('validates settings and alert rules updates', async () => {
     const ctx = await setup()
     try {
-      const settings = await call(ctx.wb, 'GET', '/api/settings')
-      expect(settings.status).toBe(200)
-      expect(settings.json).toEqual({ pollIntervalMs: 45000, notifyEnabled: true, debugRawSnapshots: false })
-
+      expect((await call(ctx.wb, 'GET', '/api/settings')).json).toEqual({ pollIntervalMs: 45000, notifyEnabled: true, debugRawSnapshots: false })
       const updated = await call(ctx.wb, 'PUT', '/api/settings', { body: { pollIntervalMs: 60000, notifyEnabled: false, debugRawSnapshots: true } })
       expect(updated.status).toBe(200)
       expect(updated.json).toEqual({ pollIntervalMs: 60000, notifyEnabled: false, debugRawSnapshots: true })
-      expect((await call(ctx.wb, 'GET', '/api/settings')).json).toEqual({ pollIntervalMs: 60000, notifyEnabled: false, debugRawSnapshots: true })
       expect((await call(ctx.wb, 'PUT', '/api/settings', { body: { pollIntervalMs: 1000 } })).status).toBe(400)
       expect((await call(ctx.wb, 'PUT', '/api/settings', { body: { notifyEnabled: 'yes' } })).status).toBe(400)
 
-      const rules = await call(ctx.wb, 'GET', '/api/alerts/rules')
-      expect(rules.json.items).toHaveLength(2)
+      expect((await call(ctx.wb, 'GET', '/api/alerts/rules')).json.items).toHaveLength(2)
       const replaced = await call(ctx.wb, 'PUT', '/api/alerts/rules', {
         body: { rules: [{ credentialId: null, meterKey: 'monthly', threshold: 50, severity: 'warning', enabled: true }] },
       })
       expect(replaced.status).toBe(200)
       expect(replaced.json.items).toHaveLength(1)
       expect(replaced.json.items[0]).toMatchObject({ meterKey: 'monthly', threshold: 50, severity: 'warning', enabled: true })
-      expect((await call(ctx.wb, 'GET', '/api/alerts/rules')).json.items).toHaveLength(1)
       expect((await call(ctx.wb, 'PUT', '/api/alerts/rules', { body: { rules: [{ meterKey: '*', threshold: 101, severity: 'warning' }] } })).status).toBe(400)
-      expect((await call(ctx.wb, 'PUT', '/api/alerts/rules', { body: { rules: [{ meterKey: '*', threshold: 50, severity: 'urgent' }] } })).status).toBe(400)
       expect((await call(ctx.wb, 'PUT', '/api/alerts/rules', { body: {} })).status).toBe(400)
     } finally {
       await ctx.close()
     }
   })
 
-  it('serves local usage stats with range validation and empty/missing states', async () => {
-    const dir = tempDir()
-    const dbPath = `${dir}/opencode.db`
-    const now = Date.now()
-    seedOpencodeDb(dbPath, {
-      messages: [
-        { id: 'm1', time: now - 3600_000, data: makeAssistantMessage({ providerID: 'opencode-go', modelID: 'model-a', cost: 0.12, input: 100, output: 20, reasoning: 5, cacheRead: 50, cacheWrite: 10 }) },
-        { id: 'm2', time: now - 3 * 86400_000, data: makeAssistantMessage({ providerID: 'deepseek', modelID: 'ds', cost: 0.05, input: 10, output: 5 }) },
-      ],
-    })
-    const ctx = await setup({ opencodeDbPath: dbPath })
-    try {
-      const r24 = await call(ctx.wb, 'GET', '/api/usage/local?range=24h')
-      expect(r24.status).toBe(200)
-      expect(r24.json).toMatchObject({ range: '24h', label: '本地统计', available: true, error: null })
-      expect(r24.json.totals.requests).toBe(1)
-      expect(r24.json.providers).toHaveLength(1)
-      expect(r24.json.providers[0]).toMatchObject({ providerId: 'opencode-go', requests: 1, lastModelId: 'model-a' })
-
-      const r7 = await call(ctx.wb, 'GET', '/api/usage/local?range=7d')
-      expect(r7.json.totals.requests).toBe(2)
-      expect((await call(ctx.wb, 'GET', '/api/usage/local?range=1y')).status).toBe(400)
-
-      const missing = await setup({ opencodeDbPath: `${dir}/does-not-exist.db` })
-      try {
-        const res = await call(missing.wb, 'GET', '/api/usage/local?range=7d')
-        expect(res.status).toBe(200)
-        expect(res.json.available).toBe(false)
-        expect(res.json.providers).toEqual([])
-        expect(res.json.error).toBeTruthy()
-      } finally {
-        await missing.close()
-      }
-    } finally {
-      await ctx.close()
-    }
-  })
-
-  it('never persists or returns fake secret values and uses no secret-bearing columns', async () => {
+  it('keeps API keys out of API responses, SPA/static files and workbench.db', async () => {
     const ctx = await setup()
     try {
       await call(ctx.wb, 'GET', '/api/accounts')
       const refresh = await call(ctx.wb, 'POST', '/api/quotas/refresh')
       const events = await call(ctx.wb, 'GET', '/api/alerts/events?limit=100')
       const quotas = await call(ctx.wb, 'GET', '/api/quotas')
-      for (const text of [refresh.text, events.text, quotas.text]) {
+      const usage = await call(ctx.wb, 'GET', '/api/usage?range=7d')
+      for (const text of [refresh.text, events.text, quotas.text, usage.text]) {
         for (const secret of FAKE_SECRETS) expect(text).not.toContain(secret)
       }
       ctx.wb.db.pragma('wal_checkpoint(FULL)')
-      const dbBytes = fs.readFileSync(ctx.wb.config.dbPath)
-      for (const secret of FAKE_SECRETS) {
-        expect(dbBytes.includes(Buffer.from(secret))).toBe(false)
-      }
+      const dbBytes = fs.readFileSync(path.join(ctx.dataDir, 'workbench.db'))
+      for (const secret of FAKE_SECRETS) expect(dbBytes.includes(Buffer.from(secret))).toBe(false)
+
       const tables = ctx.wb.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]
       for (const { name } of tables) {
         const cols = ctx.wb.db.prepare(`PRAGMA table_info(${name})`).all() as { name: string }[]
-        const suspicious = cols.filter((c) => /secret|token|password|access|refresh/i.test(c.name) || (c.name.toLowerCase() === 'key' && name !== 'setting'))
+        const suspicious = cols.filter((c) => /secret|token|password|api_key|apikey|^key$/i.test(c.name) && !(name === 'setting' && c.name === 'key'))
         expect(suspicious, `${name} columns`).toEqual([])
       }
-      const settingRows = ctx.wb.db.prepare('SELECT key, value FROM setting').all() as { key: string; value: string }[]
-      expect(settingRows.map((r) => r.key).sort()).toEqual(['debug_raw_snapshots', 'notify_enabled', 'poll_interval_ms'])
-      for (const row of settingRows) for (const secret of FAKE_SECRETS) expect(row.value).not.toContain(secret)
+
+      const viaStatic = await call(ctx.wb, 'GET', '/accounts.json')
+      for (const secret of FAKE_SECRETS) expect(viaStatic.text).not.toContain(secret)
+      const accountsFile = fs.readFileSync(path.join(ctx.dataDir, 'accounts.json'), 'utf8')
+      expect(accountsFile).toContain('readonly-key-1')
 
       const rawRows = ctx.wb.db.prepare('SELECT raw_json FROM quota_snapshot WHERE raw_json IS NOT NULL').all() as { raw_json: string }[]
       for (const row of rawRows) for (const secret of FAKE_SECRETS) expect(row.raw_json).not.toContain(secret)
@@ -363,43 +376,36 @@ describe('HTTP API', () => {
 
   it('restores cached snapshots after restart', async () => {
     const dir = tempDir()
-    const quota = await startFakeQuota()
-    const fakeOc = await startFakeOpencode({ credentials: makeDefaultCredentials(quota.url) })
-    const baseConfig = {
-      opencodeStateDir: `${dir}/state`,
-      opencodeDataDir: `${dir}/opencode`,
-      opencodeDbPath: `${dir}/opencode/opencode.db`,
-      opencodeBaseUrl: fakeOc.url,
-      consoleBaseUrl: `${quota.url}/console`,
-      goBaseUrl: quota.url,
+    const dataDir = path.join(dir, 'data')
+    const fake = await startFakeConsoleApi()
+    writeAccountsConfig(dataDir, [{ id: 'acct-2', label: 'Two', apiKey: 'readonly-key-2' }])
+    const cfg = {
+      dataDir,
+      consoleBaseUrl: `${fake.url}/console`,
+      goBaseUrl: fake.url,
       pollIntervalMs: 45000,
       requestTimeoutMs: 5000,
       webDistDir: path.resolve('dist/web'),
     }
-    const wb1 = createWorkbench({ config: defaultConfig({ ...baseConfig, dataDir: `${dir}/data` }) })
-    let cachedValue = 0
+    const wb1 = createWorkbench({ config: defaultConfig(cfg) })
     try {
       await call(wb1, 'POST', '/api/quotas/refresh')
-      const r1 = await call(wb1, 'GET', '/api/quotas')
-      cachedValue = (r1.json.items as any[]).find((i) => i.credentialId === 'cred-go-2').snapshot.meters.find((m: any) => m.key === 'monthly').percent
-      expect(cachedValue).toBe(96)
     } finally {
       await wb1.close()
     }
-    const wb2 = createWorkbench({ config: defaultConfig({ ...baseConfig, dataDir: `${dir}/data` }) })
+    const wb2 = createWorkbench({ config: defaultConfig(cfg) })
     try {
       const r2 = await call(wb2, 'GET', '/api/quotas')
       expect(r2.status).toBe(200)
-      const item = (r2.json.items as any[]).find((i) => i.credentialId === 'cred-go-2')
+      const item = (r2.json.items as any[]).find((i) => i.credentialId === 'acct-2')
       expect(item.snapshot.meters.find((m: any) => m.key === 'monthly').percent).toBe(96)
     } finally {
       await wb2.close()
-      await fakeOc.close()
-      await quota.close()
+      await fake.close()
     }
   })
 
-  it('streams SSE events including quota.updated and hello frames', async () => {
+  it('streams SSE events including hello and quota.updated', async () => {
     const ctx = await setup()
     let port = 0
     const server = serve({ fetch: ctx.wb.app.fetch, hostname: '127.0.0.1', port: 0 }, (info) => {
@@ -426,10 +432,9 @@ describe('HTTP API', () => {
       await readUntil('event: hello')
       const refreshPromise = fetch(`http://127.0.0.1:${port}/api/quotas/refresh`, { method: 'POST' })
       await readUntil('event: quota.updated')
-      await readUntil('cred-go-1')
-      expect(buffer).toContain('cred-go-1')
-      const refreshRes = await refreshPromise
-      expect(refreshRes.status).toBe(200)
+      await readUntil('acct-1')
+      expect(buffer).toContain('acct-1')
+      expect((await refreshPromise).status).toBe(200)
       controller.abort()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     } finally {

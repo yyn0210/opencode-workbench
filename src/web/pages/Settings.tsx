@@ -54,7 +54,7 @@ export function SettingsPage({ tick }: { tick: number }) {
       <div className="page-head">
         <div>
           <h2>设置</h2>
-          <p className="muted">全局设置与运行状态。所有数据仅存本机。</p>
+          <p className="muted">全局设置与运行状态。所有数据仅存本机；opencode 信息全部通过 Console REST API 获取。</p>
         </div>
       </div>
       {error && <div className="error-banner">{error}</div>}
@@ -87,25 +87,15 @@ export function SettingsPage({ tick }: { tick: number }) {
         <>
           <div className="panel">
             <div className="kv">
-              <span>opencode 连接</span>
-              <strong className={health.opencode.connected ? 'text-ok' : 'text-critical'}>
-                {health.opencode.connected ? '已连接' : '未连接'}
-              </strong>
+              <span>数据源</span>
+              <strong>OpenCode Console REST API（只读 API key）</strong>
             </div>
             <div className="kv">
-              <span>地址</span>
-              <span>{health.opencode.baseUrl ?? '—'}</span>
+              <span>账号</span>
+              <span>
+                已配置 {health.accounts.total} 个 · 已识别工作区 {health.accounts.withWorkspace} 个
+              </span>
             </div>
-            <div className="kv">
-              <span>版本</span>
-              <span>{health.opencode.version ?? '—'}</span>
-            </div>
-            {health.opencode.error && (
-              <div className="kv">
-                <span>错误</span>
-                <span className="text-critical">{health.opencode.error}</span>
-              </div>
-            )}
             <div className="kv">
               <span>轮询器</span>
               <span>
@@ -147,7 +137,8 @@ export function SettingsPage({ tick }: { tick: number }) {
             </table>
           </div>
           <p className="muted small-note">
-            隐私：仅监听 127.0.0.1，无遥测；密钥不写入 workbench.db、不返回前端、不写入日志。注意 opencode 自身 SQLite 以明文 JSON 保存凭证，请保护本机文件权限。
+            安全说明：监听 127.0.0.1，无遥测。API key 保存在本机数据目录的 accounts.json（POSIX 权限 0600；也可仅通过环境变量
+            OCW_CONSOLE_API_KEY / OCW_CONSOLE_API_KEYS 提供而不落盘），不会写入 workbench.db、不会出现在接口响应、SSE 或日志中。请保护本机数据目录权限。
           </p>
         </>
       )}

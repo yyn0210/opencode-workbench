@@ -11,11 +11,26 @@ export interface AccountRef {
   readonly: boolean
 }
 
-export type AdapterCredential =
-  | { kind: 'key'; key: string }
-  | { kind: 'oauth'; accessToken: string; refreshToken?: string; expiresAt?: number; metadata: Record<string, unknown> }
+export interface AccountMeta {
+  credentialId: string
+  keyId: string | null
+  keyPrefix: string | null
+  credentialKind: string | null
+  identity: string | null
+  workspaceId: string | null
+  workspaceName: string | null
+  effectiveRole: string | null
+  permissions: string | null
+  scopes: string[]
+  expiresAt: number | null
+  source: 'file' | 'env'
+  lastError: string | null
+  updatedAt: number
+}
 
-export type QuotaSource = 'official' | 'opencode_local'
+export type AdapterCredential = { kind: 'console_key'; key: string }
+
+export type QuotaSource = 'official'
 export type QuotaStatus = 'healthy' | 'warning' | 'critical' | 'exhausted' | 'unknown'
 
 export interface QuotaMeter {
@@ -117,30 +132,32 @@ export interface TokenTotals {
   total: number
 }
 
-export interface LocalUsageProviderModel {
+export type UsageRange = '7d' | '30d' | '90d'
+
+export interface UsageProviderModel {
   modelId: string
   requests: number
   cost: number
   tokens: TokenTotals
 }
 
-export interface LocalUsageProvider {
+export interface UsageProvider {
   providerId: string
   requests: number
   cost: number
   tokens: TokenTotals
   lastUsedAt: number | null
   lastModelId: string | null
-  models: LocalUsageProviderModel[]
+  models: UsageProviderModel[]
 }
 
-export interface LocalUsageResult {
-  range: '24h' | '7d' | '30d'
+export interface UsageResult {
+  range: UsageRange
   from: number
   to: number
-  label: '本地统计'
+  label: '官方用量'
   available: boolean
   error: string | null
   totals: { requests: number; cost: number; tokens: TokenTotals }
-  providers: LocalUsageProvider[]
+  providers: UsageProvider[]
 }

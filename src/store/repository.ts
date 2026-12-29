@@ -1,4 +1,5 @@
 import type {
+  AccountMeta,
   AccountRef,
   AlertEventRecord,
   AlertRule,
@@ -189,6 +190,111 @@ export class Repository {
         }
       | undefined
     return r ? this.toAccount(r) : null
+  }
+
+  deleteAccount(credentialId: string): void {
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM account_ref WHERE credential_id = ?').run(credentialId)
+      this.db.prepare('DELETE FROM account_meta WHERE credential_id = ?').run(credentialId)
+    })
+    tx()
+  }
+
+  // ---------- account metadata (Console API key mode) ----------
+
+  upsertAccountMeta(meta: AccountMeta): void {
+    this.db
+      .prepare(
+        `INSERT INTO account_meta
+          (credential_id, key_id, key_prefix, credential_kind, identity, workspace_id, workspace_name, effective_role, permissions, scopes_json, expires_at, source, last_error, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(credential_id) DO UPDATE SET
+           key_id = excluded.key_id,
+           key_prefix = excluded.key_prefix,
+           credential_kind = excluded.credential_kind,
+           identity = excluded.identity,
+           workspace_id = excluded.workspace_id,
+           workspace_name = excluded.workspace_name,
+           effective_role = excluded.effective_role,
+           permissions = excluded.permissions,
+           scopes_json = excluded.scopes_json,
+           expires_at = excluded.expires_at,
+           source = excluded.source,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        meta.credentialId,
+        meta.keyId,
+        meta.keyPrefix,
+        meta.credentialKind,
+        meta.identity,
+        meta.workspaceId,
+        meta.workspaceName,
+        meta.effectiveRole,
+        meta.permissions,
+        JSON.stringify(meta.scopes ?? []),
+        meta.expiresAt,
+        meta.source,
+        meta.lastError,
+        meta.updatedAt,
+      )
+  }
+
+  listAccountMeta(): Map<string, AccountMeta> {
+    const rows = this.db
+      .prepare(
+        `SELECT credential_id, key_id, key_prefix, credential_kind, identity, workspace_id, workspace_name,
+                effective_role, permissions, scopes_json, expires_at, source, last_error, updated_at
+         FROM account_meta`,
+      )
+      .all() as {
+      credential_id: string
+      key_id: string | null
+      key_prefix: string | null
+      credential_kind: string | null
+      identity: string | null
+      workspace_id: string | null
+      workspace_name: string | null
+      effective_role: string | null
+      permissions: string | null
+      scopes_json: string
+      expires_at: number | null
+      source: string
+      last_error: string | null
+      updated_at: number
+    }[]
+    const map = new Map<string, AccountMeta>()
+    for (const r of rows) {
+      let scopes: string[] = []
+      try {
+        const parsed = JSON.parse(r.scopes_json)
+        if (Array.isArray(parsed)) scopes = parsed.filter((s): s is string => typeof s === 'string')
+      } catch {
+        scopes = []
+      }
+      map.set(r.credential_id, {
+        credentialId: r.credential_id,
+        keyId: r.key_id,
+        keyPrefix: r.key_prefix,
+        credentialKind: r.credential_kind,
+        identity: r.identity,
+        workspaceId: r.workspace_id,
+        workspaceName: r.workspace_name,
+        effectiveRole: r.effective_role,
+        permissions: r.permissions,
+        scopes,
+        expiresAt: r.expires_at,
+        source: r.source === 'env' ? 'env' : 'file',
+        lastError: r.last_error,
+        updatedAt: r.updated_at,
+      })
+    }
+    return map
+  }
+
+  deleteAccountMeta(credentialId: string): void {
+    this.db.prepare('DELETE FROM account_meta WHERE credential_id = ?').run(credentialId)
   }
 
   // ---------- snapshots ----------

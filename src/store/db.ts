@@ -73,6 +73,23 @@ CREATE TABLE IF NOT EXISTS setting (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS account_meta (
+  credential_id   TEXT PRIMARY KEY,
+  key_id          TEXT,
+  key_prefix      TEXT,
+  credential_kind TEXT,
+  identity        TEXT,
+  workspace_id    TEXT,
+  workspace_name  TEXT,
+  effective_role  TEXT,
+  permissions     TEXT,
+  scopes_json     TEXT NOT NULL DEFAULT '[]',
+  expires_at      INTEGER,
+  source          TEXT NOT NULL DEFAULT 'file',
+  last_error      TEXT,
+  updated_at      INTEGER NOT NULL
+);
 `
 
 export function openDb(dbPath: string): Db {

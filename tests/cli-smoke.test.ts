@@ -1,40 +1,38 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
-import { FAKE_SECRETS, makeDefaultCredentials, startFakeOpencode, startFakeQuota, tempDir, type FakeOpencodeHandle, type FakeQuotaHandle } from './helpers'
+import { spawn } from 'node:child_process'
+import { FAKE_SECRETS, startFakeConsoleApi, tempDir, type FakeConsoleHandle } from './helpers'
 
 const ROOT = process.cwd()
 const CLI = path.join(ROOT, 'dist', 'cli.mjs')
 const WEB_INDEX = path.join(ROOT, 'dist', 'web', 'index.html')
 
-describe('CLI & web build smoke', () => {
-  let fakeOc: FakeOpencodeHandle
-  let quota: FakeQuotaHandle
+describe('CLI & web build smoke (Console API key mode)', () => {
+  let fake: FakeConsoleHandle
   let env: NodeJS.ProcessEnv
 
   beforeAll(async () => {
     if (!fs.existsSync(CLI) || !fs.existsSync(WEB_INDEX)) {
-      const built = spawnSync('npm', ['run', 'build'], { cwd: ROOT, shell: process.platform === 'win32', encoding: 'utf8', timeout: 120000 })
-      if (built.status !== 0) throw new Error(`build failed: ${built.stderr || built.stdout}`)
+      const built = await new Promise<number | null>((resolve) => {
+        const child = spawn('npm', ['run', 'build'], { cwd: ROOT, shell: process.platform === 'win32', stdio: 'ignore' })
+        child.on('close', (code) => resolve(code))
+      })
+      if (built !== 0) throw new Error('build failed')
     }
-    quota = await startFakeQuota()
-    fakeOc = await startFakeOpencode({ credentials: makeDefaultCredentials(quota.url), envConnections: [{ integrationId: 'dth', name: 'DTH_API_KEY' }] })
+    fake = await startFakeConsoleApi()
     const dir = tempDir()
     env = {
       ...process.env,
       OCW_DATA_DIR: path.join(dir, 'data'),
-      OCW_OPENCODE_STATE_DIR: path.join(dir, 'state'),
-      OCW_OPENCODE_DATA_DIR: path.join(dir, 'opencode'),
-      OCW_OPENCODE_BASE_URL: fakeOc.url,
-      OCW_CONSOLE_BASE_URL: `${quota.url}/console`,
-      OCW_GO_BASE_URL: quota.url,
+      OCW_CONSOLE_BASE_URL: `${fake.url}/console`,
+      OCW_GO_BASE_URL: fake.url,
+      OCW_CONSOLE_ACCOUNTS: JSON.stringify([{ name: '主账号', apiKey: 'readonly-key-1' }]),
     }
   })
 
   afterAll(async () => {
-    await fakeOc.close()
-    await quota.close()
+    await fake.close()
   })
 
   function runCli(args: string[], extraEnv: Record<string, string> = {}): Promise<{ status: number | null; stdout: string; stderr: string }> {
@@ -52,65 +50,70 @@ describe('CLI & web build smoke', () => {
     })
   }
 
-  it('prints help and version', async () => {
+  it('prints help and version (no local switch command)', async () => {
     const help = await runCli(['--help'])
     expect(help.status).toBe(0)
-    for (const cmd of ['serve', 'status', 'switch', 'watch', 'export']) expect(help.stdout).toContain(cmd)
+    for (const cmd of ['serve', 'status', 'watch', 'export']) expect(help.stdout).toContain(cmd)
+    expect(help.stdout).toContain('OCW_CONSOLE_ACCOUNTS')
+    expect(help.stdout).not.toContain('switch  ')
     const version = await runCli(['--version'])
     expect(version.status).toBe(0)
-    expect(version.stdout.trim()).toBe('0.1.0')
+    expect(version.stdout.trim()).toBe('0.2.0')
+    const switchCmd = await runCli(['switch', 'x', 'y'])
+    expect(switchCmd.status).not.toBe(0)
   })
 
-  it('watch --once polls and prints status without leaking secrets', async () => {
+  it('watch --once polls Console REST API and prints workspace/meter status without leaking keys', async () => {
     const res = await runCli(['watch', '--once'])
     expect(res.status, res.stderr).toBe(0)
     expect(res.stdout).toContain('OpenCode Workbench status')
-    expect(res.stdout).toContain('opencode-go / Go Two')
-    expect(res.stdout).toContain('monthly=96%')
-    expect(res.stdout).toContain('opencode / Console OAuth')
+    expect(res.stdout).toContain('主账号')
+    expect(res.stdout).toContain('monthly=30%')
+    expect(res.stdout).toContain('budget:b1=36%')
     for (const secret of FAKE_SECRETS) expect(res.stdout).not.toContain(secret)
   })
 
-  it('status --json reports accounts and cached snapshots', async () => {
+  it('status --json reports accounts with workspace metadata and cached snapshots', async () => {
     const res = await runCli(['status', '--json'])
     expect(res.status, res.stderr).toBe(0)
     const parsed = JSON.parse(res.stdout)
-    expect(parsed.accounts.items.map((i: any) => i.credentialId)).toEqual(expect.arrayContaining(['cred-go-1', 'cred-go-2', 'env:dth:DTH_API_KEY']))
-    const goTwo = parsed.quotas.items.find((i: any) => i.credentialId === 'cred-go-2')
-    expect(goTwo.snapshot.meters.find((m: any) => m.key === 'monthly').percent).toBe(96)
+    expect(parsed.accounts.items).toHaveLength(1)
+    expect(parsed.accounts.items[0]).toMatchObject({
+      name: '主账号',
+      label: '主账号',
+      workspaceId: 'wrk_one',
+      identity: 'one@example.com',
+      keyPrefix: 'oc_sk_one',
+      source: 'env',
+    })
+    const item = parsed.quotas.items[0]
+    expect(item.snapshot.meters.find((m: any) => m.key === 'monthly').percent).toBe(30)
     for (const secret of FAKE_SECRETS) expect(res.stdout).not.toContain(secret)
   })
 
-  it('exports JSON and CSV to stdout or file', async () => {
+  it('exports JSON (accounts/quotas/usage) and CSV', async () => {
     const json = await runCli(['export', '--format', 'json'])
     expect(json.status, json.stderr).toBe(0)
     const parsed = JSON.parse(json.stdout)
     expect(parsed.exportedAt).toEqual(expect.any(Number))
-    expect(parsed.accounts.items.length).toBeGreaterThan(0)
-    expect(parsed.quotas.items.length).toBeGreaterThan(0)
-    expect(parsed.localUsage.label).toBe('本地统计')
+    expect(parsed.accounts.items).toHaveLength(1)
+    expect(parsed.quotas.items).toHaveLength(1)
+    expect(parsed.usage.label).toBe('官方用量')
+    expect(parsed.usage.range).toBe('7d')
+    expect(parsed.usage.totals.requests).toBe(17)
+    for (const secret of FAKE_SECRETS) expect(json.stdout).not.toContain(secret)
 
     const outFile = path.join(tempDir(), 'snapshot.csv')
     const csv = await runCli(['export', '--format', 'csv', '--out', outFile])
     expect(csv.status, csv.stderr).toBe(0)
     expect(csv.stdout).toContain('Exported to')
     const content = fs.readFileSync(outFile, 'utf8')
-    expect(content.split('\n')[0]).toBe('account,integration,credentialType,active,status,source,meterKey,percent,limited,resetsAt,fetchedAt,error')
-    expect(content).toContain('Go Two,opencode-go,key,false,critical,official,monthly,96,false')
+    expect(content.split('\n')[0]).toBe('account,workspace,identity,status,source,meterKey,percent,limited,resetsAt,fetchedAt,error')
+    expect(content).toContain('主账号,Workspace One,one@example.com,healthy,official,monthly,30,false')
 
     const bad = await runCli(['export', '--format', 'xml'])
     expect(bad.status).not.toBe(0)
     expect(bad.stderr).toContain('--format')
-  })
-
-  it('switches account through official API path', async () => {
-    const res = await runCli(['switch', 'opencode-go', 'Go Two'])
-    expect(res.status, res.stderr).toBe(0)
-    expect(res.stdout).toContain('Switched opencode-go to Go Two')
-    expect(fakeOc.state.credentials.find((c) => c.id === 'cred-go-2')?.active).toBe(true)
-    const missing = await runCli(['switch', 'opencode-go', 'No Such Account'])
-    expect(missing.status).not.toBe(0)
-    expect(missing.stderr).toContain('未找到账号')
   })
 
   it('serves built web UI, SPA fallback, static assets and API', async () => {
@@ -148,11 +151,11 @@ describe('CLI & web build smoke', () => {
       expect(await accountsRoute.text()).toContain('<div id="root"></div>')
       const health = await fetch(`${base}/api/health`)
       expect(health.status).toBe(200)
-      expect((await health.json()) as any).toMatchObject({ ok: true, opencode: { connected: true } })
+      expect((await health.json()) as any).toMatchObject({ ok: true, mode: 'console-api-key' })
       const refresh = await fetch(`${base}/api/quotas/refresh`, { method: 'POST' })
       expect(refresh.status).toBe(200)
       const quotas = (await refresh.json()) as any
-      expect(quotas.items.find((i: any) => i.credentialId === 'cred-go-2').snapshot.meters.find((m: any) => m.key === 'monthly').percent).toBe(96)
+      expect(quotas.items[0].snapshot.meters.find((m: any) => m.key === 'monthly').percent).toBe(30)
       const denied = await fetch(`${base}/api/health`, { headers: { origin: 'http://evil.example' } })
       expect(denied.status).toBe(403)
     } finally {

@@ -10,7 +10,13 @@ function worstPercent(item: QuotaItem): number {
 
 function pickRecommendation(items: QuotaItem[]): QuotaItem | null {
   const candidates = items.filter(
-    (i) => i.supported && i.snapshot && !i.snapshot.error && i.snapshot.status !== 'exhausted' && i.snapshot.status !== 'unknown' && i.snapshot.meters.length > 0,
+    (i) =>
+      i.supported &&
+      i.snapshot &&
+      !i.snapshot.error &&
+      i.snapshot.status !== 'exhausted' &&
+      i.snapshot.status !== 'unknown' &&
+      i.snapshot.meters.length > 0,
   )
   if (candidates.length === 0) return null
   return [...candidates].sort((a, b) => worstPercent(a) - worstPercent(b))[0]
@@ -54,23 +60,12 @@ export function OverviewPage({ tick }: { tick: number }) {
     }
   }
 
-  const switchAccount = async (item: QuotaItem) => {
-    if (!window.confirm(`切换到「${item.label}」？\n切换对新会话生效，可能影响正在运行的会话（以 opencode 实际行为为准）。`)) return
-    setActionError(null)
-    try {
-      await writeApi(`/api/accounts/${encodeURIComponent(item.credentialId)}/activate`, 'POST')
-      await load()
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e))
-    }
-  }
-
   const renameAccount = async (item: QuotaItem) => {
-    const label = window.prompt('新的账号标签：', item.label)
-    if (!label || !label.trim() || label.trim() === item.label) return
+    const label = window.prompt('新的账号名称：', item.name || item.label)
+    if (!label || !label.trim() || label.trim() === (item.name || item.label)) return
     setActionError(null)
     try {
-      await writeApi(`/api/accounts/${encodeURIComponent(item.credentialId)}`, 'PATCH', { label: label.trim() })
+      await writeApi(`/api/accounts/${encodeURIComponent(item.credentialId)}`, 'PATCH', { name: label.trim() })
       await load()
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e))
@@ -78,7 +73,7 @@ export function OverviewPage({ tick }: { tick: number }) {
   }
 
   const deleteAccount = async (item: QuotaItem) => {
-    if (!window.confirm(`删除账号「${item.label}」（${item.integrationId}）？此操作会调用 opencode 官方删除凭证。`)) return
+    if (!window.confirm(`删除账号「${item.name || item.label}」？将仅移除本工具保存的 API key 配置。`)) return
     setActionError(null)
     try {
       await writeApi(`/api/accounts/${encodeURIComponent(item.credentialId)}`, 'DELETE')
@@ -106,7 +101,10 @@ export function OverviewPage({ tick }: { tick: number }) {
       <div className="page-head">
         <div>
           <h2>总览</h2>
-          <p className="muted">打开页面展示最近缓存快照；后台每 {Math.round(data.pollIntervalMs / 1000)} 秒轮询，SSE 实时更新。</p>
+          <p className="muted">
+            数据源：OpenCode Console REST API（只读 API key）。打开页面展示最近缓存快照；后台每{' '}
+            {Math.round(data.pollIntervalMs / 1000)} 秒轮询，SSE 实时更新。
+          </p>
         </div>
         <button className="primary" disabled={busy} onClick={() => void refresh()}>
           {busy ? '刷新中…' : '刷新'}
@@ -116,7 +114,7 @@ export function OverviewPage({ tick }: { tick: number }) {
       <div className="recommend panel">
         {recommended ? (
           <>
-            当前推荐：<strong>{recommended.label}</strong>
+            当前推荐：<strong>{recommended.name || recommended.label}</strong>
             <span className="muted">
               {' '}
               （{recommended.snapshot?.meters.map((m) => `${m.label} ${Math.round(m.percent)}%`).join(' · ')}）
@@ -126,30 +124,37 @@ export function OverviewPage({ tick }: { tick: number }) {
           <span className="muted">当前没有可推荐的可用账号（或尚未拉取限额）。</span>
         )}
       </div>
+      {data.items.length === 0 && (
+        <div className="panel">
+          尚未配置账号。请到 <strong>账号</strong> 页添加 OpenCode Console 只读 API key，或设置环境变量{' '}
+          <code>OCW_CONSOLE_API_KEY</code>。
+        </div>
+      )}
       <div className="cards">
         {data.items.map((item) => {
           const snap = item.snapshot
           const meters = snap?.meters ?? []
+          const who = [item.workspaceName, item.identity].filter(Boolean).join(' · ')
           return (
-            <article key={item.credentialId} className={`card ${item.active ? 'card-active' : ''}`}>
+            <article key={item.credentialId} className={`card ${item.stale ? 'card-active' : ''}`}>
               <header className="card-head">
                 <div>
                   <div className="card-title">
-                    {item.label} {item.active && <span className="badge badge-active">当前激活</span>}
-                    {item.credentialType === 'environment' && <span className="badge">只读</span>}
-                    <span className="tag">{item.integrationId}</span>
+                    {item.name || item.label}
+                    {item.source === 'env' && <span className="badge">环境变量</span>}
+                    {item.credentialKind === 'service_key' && <span className="badge">服务账号</span>}
+                    {item.permissions === 'read' && <span className="badge badge-readonly">只读 key</span>}
+                  </div>
+                  <div className="card-sub muted">
+                    {who || '工作区信息未知'}
+                    {item.keyPrefix ? <span> · {item.keyPrefix}…</span> : null}
                   </div>
                 </div>
-                {snap && (
-                  <span className={`status status-${snap.status}`}>{statusLabel(snap.status)}</span>
-                )}
+                {snap && <span className={`status status-${snap.status}`}>{statusLabel(snap.status)}</span>}
               </header>
 
-              {!item.supported && (
-                <div className="empty-hint">
-                  {item.credentialType === 'environment' ? 'environment 只读账号：无官方额度数据' : '无官方额度接口（仅支持 OpenCode Go / Console OAuth）'}
-                </div>
-              )}
+              {item.lastError && !snap && <div className="error-inline">{item.lastError}</div>}
+              {!item.supported && <div className="empty-hint">无限额接口</div>}
               {item.supported && !snap && <div className="empty-hint">尚未拉取</div>}
               {snap && (
                 <>
@@ -177,9 +182,7 @@ export function OverviewPage({ tick }: { tick: number }) {
                       ))}
                     </div>
                   )}
-                  {item.integrationId === 'opencode' && item.credentialType === 'oauth' && (snap.budgets?.length ?? 0) === 0 && (
-                    <div className="empty-hint">无预算规则</div>
-                  )}
+                  {(snap.budgets?.length ?? 0) === 0 && <div className="empty-hint">无预算规则</div>}
                   {(snap.budgets?.length ?? 0) > 0 && (
                     <div className="budgets">
                       {snap.budgets.map((b) => (
@@ -201,11 +204,10 @@ export function OverviewPage({ tick }: { tick: number }) {
                 </>
               )}
               <footer className="card-actions">
-                {item.credentialType !== 'environment' && (
+                {item.source === 'env' ? (
+                  <span className="muted small-note">环境变量账号（只读）</span>
+                ) : (
                   <>
-                    <button disabled={item.active} onClick={() => void switchAccount(item)}>
-                      {item.active ? '当前激活' : '切换'}
-                    </button>
                     <button onClick={() => void renameAccount(item)}>改名</button>
                     <button className="danger" onClick={() => void deleteAccount(item)}>
                       删除
@@ -217,7 +219,6 @@ export function OverviewPage({ tick }: { tick: number }) {
           )
         })}
       </div>
-      {data.items.length === 0 && <div className="panel muted">没有发现账号。请确认 opencode 已配置账号。</div>}
     </div>
   )
 }

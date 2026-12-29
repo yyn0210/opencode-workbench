@@ -6,7 +6,7 @@ import { createWorkbench, type Workbench } from '../server/workbench'
 import { startWorkbenchServer } from '../server/start'
 import { accountsResponse, quotasResponse, type QuotasResponse } from '../server/views'
 
-const VERSION = '0.1.0'
+const VERSION = '0.2.0'
 
 interface ParsedArgs {
   flags: Record<string, string | boolean>
@@ -56,24 +56,28 @@ function makeConfig(flags: Record<string, string | boolean>): WorkbenchConfig {
 }
 
 function viewDeps(wb: Workbench) {
-  return { repo: wb.repo, bridge: wb.bridge, registry: wb.registry, poller: wb.poller }
+  return { repo: wb.repo, registry: wb.registry, poller: wb.poller }
 }
 
 function statusLine(quotas: QuotasResponse): string {
   const rows: string[] = []
   rows.push('OpenCode Workbench status')
+  if (quotas.items.length === 0) {
+    rows.push('- 未配置账号（通过 Web 账号页添加，或设置 OCW_CONSOLE_ACCOUNTS / OCW_CONSOLE_API_KEY / OCW_CONSOLE_API_KEYS）')
+    return rows.join('\n')
+  }
   for (const item of quotas.items) {
     const snap = item.snapshot
-    const flags = [item.active ? 'active' : '', item.supported ? '' : 'unsupported', item.stale ? 'stale' : '']
-      .filter(Boolean)
-      .join(',')
+    const who = [item.workspaceName, item.identity, item.keyPrefix].filter(Boolean).join(' · ') || item.credentialId
     if (!snap) {
-      rows.push(`- ${item.integrationId} / ${item.label} [${flags || 'no-snapshot'}] 尚未拉取${item.supported ? '' : '（无官方额度接口）'}`)
+      rows.push(`- ${item.label} [${who}] 尚未拉取${item.lastError ? `（账号校验：${item.lastError}）` : ''}`)
       continue
     }
-    const meters = snap.meters.map((m) => `${m.key}=${m.percent}%${m.limited ? ' (limited)' : ''}`).join(' ')
+    const meters = snap.meters
+      .map((m) => `${m.key}=${Math.round(m.percent * 10) / 10}%${m.limited ? ' (limited)' : ''}`)
+      .join(' ')
     rows.push(
-      `- ${item.integrationId} / ${item.label} [${snap.status}${flags ? ',' + flags : ''}] ${meters || '无 meter'} @ ${new Date(snap.fetchedAt).toISOString()}${snap.error ? ` error=${snap.error}` : ''}`,
+      `- ${item.label} [${who}] [${snap.status}] ${meters || '无 meter'} @ ${new Date(snap.fetchedAt).toISOString()}${snap.error ? ` error=${snap.error}` : ''}`,
     )
   }
   return rows.join('\n')
@@ -102,33 +106,18 @@ async function cmdStatus(flags: Record<string, string | boolean>): Promise<void>
   const wb = createWorkbench({ config: makeConfig(flags) })
   try {
     try {
-      await wb.bridge.syncAccounts(wb.repo)
+      await wb.accounts.syncAll()
     } catch {
       // fall back to stored accounts
     }
     const quotas = quotasResponse(viewDeps(wb))
     if (flags.json) {
-      process.stdout.write(`${JSON.stringify({ accounts: accountsResponse(wb.repo), quotas }, null, 2)}\n`)
+      process.stdout.write(
+        `${JSON.stringify({ accounts: accountsResponse(wb.repo), quotas }, null, 2)}\n`,
+      )
     } else {
       process.stdout.write(`${statusLine(quotas)}\n`)
     }
-  } finally {
-    await wb.close()
-  }
-}
-
-async function cmdSwitch(args: ParsedArgs): Promise<void> {
-  const [integration, target] = args.positionals
-  if (!integration || !target) throw new Error('用法：ocw switch <integration> <label|credentialId>')
-  const wb = createWorkbench({ config: makeConfig(args.flags) })
-  try {
-    await wb.bridge.syncAccounts(wb.repo)
-    const accounts = wb.repo.listAccounts()
-    const account = accounts.find((a) => a.integrationId === integration && (a.credentialId === target || a.label === target))
-    if (!account) throw new Error(`未找到账号：${integration} / ${target}`)
-    if (account.readonly || account.credentialType === 'environment') throw new Error('environment 类型账号为只读，不能切换')
-    await wb.bridge.activate(account.credentialId, account.integrationId, account.label)
-    process.stdout.write(`Switched ${integration} to ${account.label} (${account.credentialId})\n`)
   } finally {
     await wb.close()
   }
@@ -158,29 +147,29 @@ async function cmdExport(flags: Record<string, string | boolean>): Promise<void>
   const wb = createWorkbench({ config: makeConfig(flags) })
   try {
     try {
-      await wb.bridge.syncAccounts(wb.repo)
+      await wb.accounts.syncAll()
     } catch {
       // continue with stored data
     }
     const quotas = quotasResponse(viewDeps(wb))
     const accounts = accountsResponse(wb.repo)
-    const localUsage = wb.aggregateLocalUsage('7d')
+    const usage = await wb.aggregateUsage('7d')
     let output: string
     if (format === 'json') {
-      output = JSON.stringify({ exportedAt: Date.now(), accounts, quotas, localUsage }, null, 2)
+      output = JSON.stringify({ exportedAt: Date.now(), accounts, quotas, usage }, null, 2)
     } else {
-      const lines = ['account,integration,credentialType,active,status,source,meterKey,percent,limited,resetsAt,fetchedAt,error']
+      const lines = ['account,workspace,identity,status,source,meterKey,percent,limited,resetsAt,fetchedAt,error']
       for (const item of quotas.items) {
         const snap = item.snapshot
         if (!snap) {
           lines.push(
-            [item.label, item.integrationId, item.credentialType, item.active, 'no-snapshot', '', '', '', '', '', '', ''].map(csvEscape).join(','),
+            [item.label, item.workspaceName ?? '', item.identity ?? '', 'no-snapshot', '', '', '', '', '', '', ''].map(csvEscape).join(','),
           )
           continue
         }
         if (snap.meters.length === 0) {
           lines.push(
-            [item.label, item.integrationId, item.credentialType, item.active, snap.status, snap.source, '', '', '', '', snap.fetchedAt, snap.error ?? '']
+            [item.label, item.workspaceName ?? '', item.identity ?? '', snap.status, snap.source, '', '', '', '', snap.fetchedAt, snap.error ?? '']
               .map(csvEscape)
               .join(','),
           )
@@ -190,9 +179,8 @@ async function cmdExport(flags: Record<string, string | boolean>): Promise<void>
           lines.push(
             [
               item.label,
-              item.integrationId,
-              item.credentialType,
-              item.active,
+              item.workspaceName ?? '',
+              item.identity ?? '',
               snap.status,
               snap.source,
               meter.key,
@@ -229,14 +217,20 @@ Usage: ocw <command> [options]
 Commands:
   serve   Start the local web console + API (default http://127.0.0.1:4310)
           Options: --host <host> --port <port> --data-dir <dir>
-  status  Show discovered accounts and latest quota snapshots
+  status  Show configured Console API key accounts and latest quota snapshots
           Options: --json --data-dir <dir>
-  switch  Switch the active account for an integration via opencode
-          Usage: ocw switch <integration> <label|credentialId> [--data-dir <dir>]
   watch   Poll and print quota status in the terminal
           Options: --once --interval <seconds> --data-dir <dir>
-  export  Export current accounts and latest snapshots
+  export  Export accounts, latest snapshots and 7d official usage
           Options: --format json|csv --out <file> --data-dir <dir>
+
+Accounts:
+  Configure one or more named OpenCode Console read-only API keys via the Web UI
+  (Accounts page) or environment variables:
+    OCW_CONSOLE_ACCOUNTS='[{"name":"主力账号","apiKey":"oc_sk_..."},...]'
+    OCW_CONSOLE_ACCOUNTS="主力账号=oc_sk_..."   (one per line)
+    OCW_CONSOLE_API_KEY=<key>
+    OCW_CONSOLE_API_KEYS=<key1,key2>  (or JSON array; names fall back to workspace)
 
 Global options:
   -h, --help     Show help
@@ -246,11 +240,6 @@ Global options:
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
   if (argv.length === 0 || argv[0] === '--help' || argv[0] === '-h' || argv.includes('--help') || argv.includes('-h')) {
-    const maybeCommand = argv[0]
-    if (maybeCommand && ['serve', 'status', 'switch', 'watch', 'export'].includes(maybeCommand) && argv.length > 1) {
-      process.stdout.write(`${HELP}\n`)
-      return
-    }
     process.stdout.write(HELP)
     return
   }
@@ -266,9 +255,6 @@ async function main(): Promise<void> {
       break
     case 'status':
       await cmdStatus(parseArgs(rest, ['data-dir']).flags)
-      break
-    case 'switch':
-      await cmdSwitch(parseArgs(rest, ['data-dir']))
       break
     case 'watch':
       await cmdWatch(parseArgs(rest, ['data-dir', 'interval']).flags)

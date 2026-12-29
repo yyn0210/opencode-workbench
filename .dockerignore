@@ -1,0 +1,32 @@
+node_modules
+dist
+.git
+.gitignore
+.env
+.env.*
+*.log
+*.tgz
+.DS_Store
+
+# 本地数据与密钥（绝不进入镜像构建上下文）
+accounts.json
+channels.json
+workbench.db
+workbench.db-*
+data
+backup-*
+backups
+
+# 工作流与编辑器目录
+.comet
+.agents
+.codex
+.dsh
+.workbuddy
+.zcode
+.worktrees
+
+# 不需要进入镜像的文档与测试
+docs
+tests
+README.md

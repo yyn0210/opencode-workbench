@@ -1,0 +1,30 @@
+name: opencode-workbench
+
+services:
+  opencode-workbench:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: opencode-workbench:latest
+    container_name: opencode-workbench
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      OCW_DATA_DIR: /data
+      OCW_HOST: 0.0.0.0
+      OCW_PORT: "4310"
+    ports:
+      # 只发布到宿主机回环地址，保持“仅本机访问”的安全模型；不要改成 0.0.0.0
+      - "127.0.0.1:${OCW_PUBLISH_PORT:-4310}:4310"
+    volumes:
+      - ocw-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 20s
+
+volumes:
+  ocw-data:

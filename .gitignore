@@ -10,6 +10,9 @@ dist/
 .zcode/
 
 accounts.json
+.env
+data/
+backups/
 # >>> Comet managed project state >>>
 !/.comet/
 /.comet/*

@@ -72,6 +72,18 @@ bin\ocw.cmd serve        # Windows CMD / PowerShell
 
 默认访问地址：<http://127.0.0.1:4310>；服务启动时会校验账号元数据并开始轮询。
 
+服务器部署见 [docs/DEPLOY.md](docs/DEPLOY.md)（通用 Linux / systemd）、[docs/DEPLOY-BAOTA.md](docs/DEPLOY-BAOTA.md)（宝塔面板）与 [docs/DEPLOY-DOCKER.md](docs/DEPLOY-DOCKER.md)（Docker / Compose）。
+
+Docker / Compose 快速开始：
+
+```bash
+cp .env.example .env    # 必须复制；可按需填写只读 Console API key
+docker compose up -d --build
+curl -s http://127.0.0.1:4310/api/health
+```
+
+服务默认只把端口发布到宿主机 `127.0.0.1:4310`，远程访问请使用 SSH 隧道或带认证的反向代理，详见 Docker 部署文档。
+
 ## CLI 命令
 
 ```text

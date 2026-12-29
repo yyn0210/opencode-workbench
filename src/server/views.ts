@@ -121,6 +121,8 @@ export function alertEventsResponse(repo: Repository, limit = 50): { items: Aler
   return { items: repo.listAlertEvents(limit) }
 }
 
+export const HEALTH_VERSION = '0.1.0'
+
 export async function healthResponse(deps: WorkbenchViewDeps & { version?: string }): Promise<Record<string, unknown>> {
   const settings = deps.repo.getSettings()
   const accounts = deps.repo.listAccounts()
@@ -143,7 +145,7 @@ export async function healthResponse(deps: WorkbenchViewDeps & { version?: strin
   }
   return {
     ok: true,
-    version: deps.version ?? '0.1.0',
+    version: deps.version ?? HEALTH_VERSION,
     mode: 'console-api-key',
     accounts: { total: accounts.length, withWorkspace: workspaceCount },
     adapters: deps.repo.listPollStates(),

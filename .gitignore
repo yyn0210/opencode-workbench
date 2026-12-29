@@ -10,6 +10,7 @@ dist/
 .zcode/
 
 accounts.json
+auth.json
 .env
 data/
 backups/

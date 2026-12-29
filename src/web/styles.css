@@ -116,8 +116,27 @@ body {
   font-size: 11px;
   color: #8fa0b8;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.sidebar-user {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-logout {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #dbe4f0;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.sidebar-logout:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .dot {
@@ -697,5 +716,77 @@ code {
 
 .form-grid label.wide-field input {
   width: 100%;
+}
+
+.auth-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: linear-gradient(180deg, #eef2f9 0%, var(--bg) 100%);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 26px 26px 22px;
+  box-shadow: 0 12px 34px rgba(16, 24, 39, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-brand {
+  padding: 0;
+}
+
+.auth-brand .brand-name {
+  color: var(--text);
+}
+
+.auth-brand .brand-sub {
+  color: var(--muted);
+}
+
+.auth-card h1 {
+  font-size: 20px;
+  margin: 4px 0 0;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.auth-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.auth-form label.checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.auth-form input:not([type='checkbox']) {
+  width: 100%;
+  padding: 8px 10px;
+}
+
+.auth-submit {
+  padding: 8px 12px;
+  font-weight: 600;
+  margin-top: 2px;
 }
 

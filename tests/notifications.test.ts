@@ -10,6 +10,7 @@ import { createWorkbench, type Workbench } from '../src/server/workbench'
 import { openDb } from '../src/store/db'
 import { Repository } from '../src/store/repository'
 import {
+  createTestAdmin,
   decodeMailRaw,
   startFakeConsoleApi,
   startFakeSmtpServer,
@@ -130,13 +131,14 @@ async function setupIntegration(options: {
     webDistDir: path.resolve('dist/web'),
   })
   const wb = createWorkbench({ config })
+  const cookie = await createTestAdmin(wb)
   return {
     wb,
     smtp,
     wecom,
     dataDir,
     call: (method: string, urlPath: string, opts: { body?: unknown; headers?: Record<string, string> } = {}) =>
-      call(wb, method, urlPath, opts),
+      call(wb, method, urlPath, { ...opts, headers: { cookie, ...(opts.headers ?? {}) } }),
     close: async () => {
       await wb.close()
       await smtp.close()

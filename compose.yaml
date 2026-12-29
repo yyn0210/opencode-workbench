@@ -16,8 +16,9 @@ services:
       OCW_HOST: 0.0.0.0
       OCW_PORT: "4310"
     ports:
-      # 只发布到宿主机回环地址，保持“仅本机访问”的安全模型；不要改成 0.0.0.0
-      - "127.0.0.1:${OCW_PUBLISH_PORT:-4310}:4310"
+      # 默认发布到宿主机所有网卡，支持远程访问；首次访问会引导创建管理员用户名和密码。
+      # 如只需本机访问，可在 .env 设置 OCW_PUBLISH_HOST=127.0.0.1。
+      - "${OCW_PUBLISH_HOST:-0.0.0.0}:${OCW_PUBLISH_PORT:-4310}:4310"
     volumes:
       - ocw-data:/data
     security_opt:

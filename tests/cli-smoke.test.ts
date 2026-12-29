@@ -25,6 +25,7 @@ describe('CLI & web build smoke (Console API key mode)', () => {
     env = {
       ...process.env,
       OCW_DATA_DIR: path.join(dir, 'data'),
+      OCW_HOST: '0.0.0.0',
       OCW_CONSOLE_BASE_URL: `${fake.url}/console`,
       OCW_GO_BASE_URL: fake.url,
       OCW_CONSOLE_ACCOUNTS: JSON.stringify([{ name: '主账号', apiKey: 'readonly-key-1' }]),
@@ -53,8 +54,9 @@ describe('CLI & web build smoke (Console API key mode)', () => {
   it('prints help and version (no local switch command)', async () => {
     const help = await runCli(['--help'])
     expect(help.status).toBe(0)
-    for (const cmd of ['serve', 'status', 'watch', 'export']) expect(help.stdout).toContain(cmd)
+    for (const cmd of ['serve', 'status', 'watch', 'export', 'reset-auth']) expect(help.stdout).toContain(cmd)
     expect(help.stdout).toContain('OCW_CONSOLE_ACCOUNTS')
+    expect(help.stdout).toContain('0.0.0.0:4310')
     expect(help.stdout).not.toContain('switch  ')
     const version = await runCli(['--version'])
     expect(version.status).toBe(0)
@@ -116,6 +118,20 @@ describe('CLI & web build smoke (Console API key mode)', () => {
     expect(bad.stderr).toContain('--format')
   })
 
+  it('reset-auth removes auth.json and reports missing credentials', async () => {
+    const emptyDir = path.join(tempDir(), 'reset-data')
+    const missing = await runCli(['reset-auth', '--data-dir', emptyDir])
+    expect(missing.status, missing.stderr).toBe(0)
+    expect(missing.stdout).toContain('No login credentials found')
+    const authDir = tempDir()
+    const authFile = path.join(authDir, 'auth.json')
+    fs.writeFileSync(authFile, JSON.stringify({ version: 1, username: 'admin' }), 'utf8')
+    const removed = await runCli(['reset-auth', '--data-dir', authDir])
+    expect(removed.status, removed.stderr).toBe(0)
+    expect(removed.stdout).toContain('Login credentials removed')
+    expect(fs.existsSync(authFile)).toBe(false)
+  })
+
   it('serves built web UI, SPA fallback, static assets and API', async () => {
     const child = spawn(process.execPath, [CLI, 'serve', '--port', '0'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
@@ -126,7 +142,7 @@ describe('CLI & web build smoke (Console API key mode)', () => {
       const port = await new Promise<number>((resolve, reject) => {
         const started = Date.now()
         const timer = setInterval(() => {
-          const m = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(stdout)
+          const m = /listening on http:\/\/0\.0\.0\.0:(\d+)/.exec(stdout)
           if (m) {
             clearInterval(timer)
             resolve(Number(m[1]))
@@ -149,6 +165,12 @@ describe('CLI & web build smoke (Console API key mode)', () => {
       const assetText = await asset.text()
       expect(assetText).toContain('通知渠道')
       expect(assetText).toContain('用于告警')
+      expect(assetText).toContain('创建管理员')
+      expect(assetText).toContain('退出登录')
+      expect(assetText).toContain('记住我')
+      expect(assetText).toContain('登录账号')
+      expect(assetText).toContain('保存账号修改')
+      expect(assetText).toContain('ocw:user-updated')
       const accountsRoute = await fetch(`${base}/accounts`)
       expect(accountsRoute.status).toBe(200)
       expect(await accountsRoute.text()).toContain('<div id="root"></div>')
@@ -157,8 +179,29 @@ describe('CLI & web build smoke (Console API key mode)', () => {
       expect(await notificationsRoute.text()).toContain('<div id="root"></div>')
       const health = await fetch(`${base}/api/health`)
       expect(health.status).toBe(200)
-      expect((await health.json()) as any).toMatchObject({ ok: true, mode: 'console-api-key' })
-      const refresh = await fetch(`${base}/api/quotas/refresh`, { method: 'POST' })
+      const healthJson = (await health.json()) as any
+      expect(healthJson).toMatchObject({ ok: true, version: '0.1.0' })
+      expect(healthJson.mode).toBeUndefined()
+      expect(healthJson.accounts).toBeUndefined()
+      const unauthAccounts = await fetch(`${base}/api/accounts`)
+      expect(unauthAccounts.status).toBe(401)
+      const unauthRefresh = await fetch(`${base}/api/quotas/refresh`, { method: 'POST' })
+      expect(unauthRefresh.status).toBe(401)
+
+      const setupRes = await fetch(`${base}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'secret-password-123' }),
+      })
+      expect(setupRes.status).toBe(200)
+      const cookie = (setupRes.headers.get('set-cookie') ?? '').split(';')[0]
+      expect(cookie).toMatch(/^ocw_session=/)
+      const status = (await (await fetch(`${base}/api/auth/status`, { headers: { cookie } })).json()) as any
+      expect(status).toMatchObject({ requiresSetup: false, authenticated: true, username: 'admin' })
+      const authHealth = (await (await fetch(`${base}/api/health`, { headers: { cookie } })).json()) as any
+      expect(authHealth).toMatchObject({ ok: true, mode: 'console-api-key' })
+
+      const refresh = await fetch(`${base}/api/quotas/refresh`, { method: 'POST', headers: { cookie } })
       expect(refresh.status).toBe(200)
       const quotas = (await refresh.json()) as any
       expect(quotas.items[0].snapshot.meters.find((m: any) => m.key === 'monthly').percent).toBe(30)

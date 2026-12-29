@@ -2,9 +2,9 @@
 
 适用环境：Linux 宝塔面板 8.x / 9.x（Nginx），服务器可访问外网。不同宝塔版本的菜单名称可能略有差异，文中会同时给出界面路径和等价的手动命令。
 
-> 先明确一个关键约束：OpenCode Workbench **没有登录鉴权**，只监听 `127.0.0.1:4310`，并且应用层只接受 Host/Origin 为 `localhost`、`127.0.0.1`、`::1` 的请求。
+> 核心安全模型：OpenCode Workbench **内置登录鉴权**，服务默认监听 `0.0.0.0:4310`，可直接通过 `http://服务器IP:4310` 远程访问。首次打开页面会引导创建管理员用户名和密码（创建前任何可访问服务的人都可以完成初始化，请部署后立即创建），之后页面、REST API 与 SSE 均需登录。
 >
-> 因此**不能**像普通宝塔 Node 项目那样在面板里「绑定域名 / 开启外网映射」直接访问（会返回 `403 forbidden host`），也**不要**在宝塔防火墙放行 4310。推荐：宝塔只负责托管 Node 进程，访问用 **SSH 隧道**；如需域名访问，用宝塔 Nginx 反向代理并**改写 Host、删除 Origin**，再加密码访问或 IP 白名单。
+> 公网/不可信网络访问推荐用宝塔 Nginx 反向代理提供 HTTPS（保留原始 Host 即可，**不需要**再改写为 `127.0.0.1` 或删除 Origin）；仅需本机访问时可把启动参数改为 `--host 127.0.0.1` 并使用 SSH 隧道。应用只要求请求携带的 `Origin` 与 Host 同源。
 
 ---
 
@@ -91,7 +91,7 @@ chown -R www:www /www/wwwroot/opencode-workbench
 
 ## 3. 创建数据目录
 
-数据目录存放 `workbench.db`、`accounts.json`、`channels.json`（含 API key、SMTP 密码、企业微信 webhook），**不要放在网站根目录下**，建议 `/www/ocw-data`：
+数据目录存放 `workbench.db`、`auth.json`（登录凭据哈希/会话密钥）、`accounts.json`、`channels.json`（含 API key、SMTP 密码、企业微信 webhook），**不要放在网站根目录下**，建议 `/www/ocw-data`：
 
 ```bash
 mkdir -p /www/ocw-data
@@ -107,7 +107,7 @@ chmod 700 /www/ocw-data
 
 ### 4.1 账号配置：推荐用 Web 页面添加
 
-最省事的方式是：**先按第 5 节启动服务，再通过 SSH 隧道或第 6 节的域名打开 Web 界面**，在「账号」页填入账号名称和只读 Console API key（`oc_sk_...`）。账号会保存到 `/www/ocw-data/accounts.json`（程序自动设为 `0600`），不需要在宝塔里配置任何环境变量。
+最省事的方式是：**先按第 5 节启动服务，再打开 Web 界面（`http://服务器IP:4310` 或第 6 节的域名/隧道）**，首次访问创建管理员用户名和密码并登录，然后在「账号」页填入账号名称和只读 Console API key（`oc_sk_...`）。账号会保存到 `/www/ocw-data/accounts.json`（程序自动设为 `0600`），登录凭据保存在 `/www/ocw-data/auth.json`，不需要在宝塔里配置任何环境变量。
 
 ### 4.2 可选：用环境变量提供账号（不落盘）
 
@@ -135,13 +135,13 @@ set -a
 [ -f /www/ocw-data/ocw.env ] && . /www/ocw-data/ocw.env
 set +a
 exec /www/server/nodejs/v22.xx.x/bin/node /www/wwwroot/opencode-workbench/dist/cli.mjs serve \
-  --host 127.0.0.1 --port 4310 --data-dir /www/ocw-data
+  --host 0.0.0.0 --port 4310 --data-dir /www/ocw-data
 EOF
 chmod 750 /www/wwwroot/opencode-workbench/start-ocw.sh
 chown www:www /www/wwwroot/opencode-workbench/start-ocw.sh
 ```
 
-> 把 `/www/server/nodejs/v22.xx.x/bin/node` 替换成实际路径。启动参数固定监听 `127.0.0.1:4310`，不要改成 `0.0.0.0`。
+> 把 `/www/server/nodejs/v22.xx.x/bin/node` 替换成实际路径。启动参数默认监听 `0.0.0.0:4310`（支持远程访问，由登录鉴权保护）；如只需本机访问，把 `--host 0.0.0.0` 改为 `--host 127.0.0.1` 并使用 SSH 隧道或本机反向代理。
 
 ---
 
@@ -157,20 +157,21 @@ chown www:www /www/wwwroot/opencode-workbench/start-ocw.sh
 | Node 版本 | 选择 **22.x** |
 | 项目目录 | `/www/wwwroot/opencode-workbench` |
 | 运行目录 | `/`（项目根目录） |
-| 启动命令 | `bash /www/wwwroot/opencode-workbench/start-ocw.sh`（若面板不支持自定义命令，则填 `node dist/cli.mjs serve --host 127.0.0.1 --port 4310 --data-dir /www/ocw-data`，并确保 Node 版本选 22.x） |
-| 端口 | `4310`（仅用于面板识别，**不要**据此放行防火墙） |
+| 启动命令 | `bash /www/wwwroot/opencode-workbench/start-ocw.sh`（若面板不支持自定义命令，则填 `node dist/cli.mjs serve --host 0.0.0.0 --port 4310 --data-dir /www/ocw-data`，并确保 Node 版本选 22.x） |
+| 端口 | `4310`（面板识别与实际监听端口；是否放行防火墙取决于是否远程直连） |
 | 运行用户 | `www`（需与数据目录属主一致；或选自定义用户并同步 `chown`） |
 
 保存并启动。启动后在面板日志里应看到：
 
 ```text
-OpenCode Workbench listening on http://127.0.0.1:4310
+OpenCode Workbench listening on http://0.0.0.0:4310
 ```
 
 **重要提示：**
 
-- **不要**在这个 Node 项目里开启「域名管理 / 外网映射 / 绑定域名」——宝塔默认会把上游 `Host` 设成你的域名，应用会返回 `403 forbidden host`。域名访问请用第 6.2 节的手动反向代理。
-- 如果宝塔自动在「安全 → 防火墙」里放行了 `4310`，请删掉该规则；只需要服务器本机可访问 4310。
+- 可以通过 `http://服务器IP:4310` 直接访问（需在防火墙/安全组放行 4310）；无论哪种方式，访问页面/接口都需要先完成首次管理员创建并登录。
+- 如需通过域名访问，建议用第 6.2 节的手动 Nginx 反向代理并配置 HTTPS；宝塔 Node 项目的「域名管理」若把 `Host` 设为域名、浏览器 `Origin` 也是同一域名，同源校验可以通过，但请确认实际行为符合预期。
+- 防火墙规则按访问方式决定：直接远程访问需要放行 4310（仅建议内网/临时）；使用反向代理或 SSH 隧道时不需要对公网放行 4310。
 - 如果页面提示找不到 `start-ocw.sh` 或权限不足，检查脚本有可执行权限、运行用户能读取它（`chmod 750`、属主 `www`）。
 
 ### 方式二：Supervisor 管理器
@@ -202,35 +203,31 @@ OpenCode Workbench listening on http://127.0.0.1:4310
 curl -s http://127.0.0.1:4310/api/health
 ```
 
-期望返回包含 `"ok":true` 的 JSON，且 `accounts.total` 等于账号数（首次启动若尚未添加账号则为 0）。同时确认进程只监听本机：
+期望返回包含 `"ok":true` 的 JSON（未登录 `/api/health` 只返回精简 `{ok, version, now}`；登录后可见完整摘要与 `accounts.total`）。同时确认进程监听地址：
 
 ```bash
 ss -ltnp | grep 4310
 ```
 
-应看到 `127.0.0.1:4310`，而不是 `0.0.0.0:4310` 或 `*:4310`。
+默认应看到 `0.0.0.0:4310` 或 `*:4310`（支持远程访问）；如果启动脚本使用了 `--host 127.0.0.1`，则看到 `127.0.0.1:4310`（仅本机，需隧道或本机反代）。
 
 ---
 
 ## 6. 访问方式
 
-### 6.1 SSH 隧道（推荐，最安全简单）
+### 6.1 直接远程访问（默认）
 
-在本地电脑执行：
+服务默认监听 `0.0.0.0:4310` 并内置登录鉴权：
 
-```bash
-ssh -N -o ServerAliveInterval=30 -L 4310:127.0.0.1:4310 root@你的服务器IP
-```
+1. 在宝塔「安全 → 防火墙」与云安全组放行 `4310`（仅在你需要远程直连时）。
+2. 浏览器打开 `http://服务器IP:4310`，首次访问进入「创建管理员」页面，填写管理员用户名和密码并自动登录。
+3. 之后在登录页登录；页面、REST API 与 SSE 均受登录会话保护。
 
-保持终端不断开，本地浏览器访问：<http://127.0.0.1:4310>。
+> 直接 HTTP 访问时密码与 Cookie 走明文网络，仅建议可信内网/临时验证使用；公网请使用 6.2 的 HTTPS 反向代理。
 
-- 不需要域名、SSL、Nginx 反代，也不用手动处理 Host/Origin 校验。
-- 若本地 4310 被占用，可改成 `-L 14310:127.0.0.1:4310`，访问 <http://127.0.0.1:14310>。
-- 宝塔面板的 SSH 端口若不是 22，加 `-p 端口`。
+### 6.2 宝塔 Nginx 反向代理 + 域名（公网推荐）
 
-### 6.2 宝塔 Nginx 反向代理 + 域名（需改写 Host、删除 Origin）
-
-适合希望直接用域名打开的场景。**必须配合密码访问或 IP 白名单**，因为应用本身没有登录鉴权。
+用宝塔 Nginx 为域名提供 HTTPS 反向代理。代理**保留浏览器原始 Host 即可**（宝塔默认 `proxy_set_header Host $host;` 可用），**不需要**改写为 `127.0.0.1` 或删除 `Origin`；应用会校验 `Origin` 与请求 Host 同源。
 
 #### 步骤 1：在宝塔添加站点
 
@@ -243,24 +240,22 @@ ssh -N -o ServerAliveInterval=30 -L 4310:127.0.0.1:4310 root@你的服务器IP
 1. 站点设置 → **反向代理 → 添加反向代理**：
    - 代理名称：`ocw`
    - 目标 URL：`http://127.0.0.1:4310`
-   - 发送域名：可填 `127.0.0.1:4310`（不同版本叫法不同，若没有可留空，下一步会手动写）
-2. 保存后，在反向代理列表点「配置文件/编辑配置文件」，把生成的 `location` 块替换为下面这段（宝塔不同版本生成形式略不同，核心是这 9 行指令）：
+   - 发送域名：填 `$host`（或保留面板默认值；关键是代理传给应用的 Host 与浏览器访问的域名一致）
+2. 保存后，在反向代理列表点「配置文件/编辑配置文件」，确认 `location` 块与下面这段等价（宝塔不同版本生成形式略不同）：
 
 ```nginx
 location ^~ / {
     proxy_pass http://127.0.0.1:4310;
     proxy_http_version 1.1;
 
-    # 关键 1：应用只接受本机 Host，必须覆盖为 127.0.0.1:4310
-    proxy_set_header Host 127.0.0.1:4310;
-    # 关键 2：删除浏览器带来的 Origin，否则写接口会 403 forbidden origin
-    proxy_set_header Origin "";
-
+    # 保留浏览器原始 Host，使 Origin 同源校验通过
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header Connection "";
 
-    # 关键 3：SSE 实时推送（/api/events）需要关闭缓冲并延长超时
+    # SSE 实时推送（/api/events）需要关闭缓冲并延长超时
     proxy_buffering off;
     proxy_cache off;
     proxy_read_timeout 3600s;
@@ -274,42 +269,55 @@ location ^~ / {
 
 保存后执行 `nginx -t` 并在宝塔重载 Nginx（或终端 `nginx -s reload`）。
 
-> 注意：如果同一 `location` 里还残留宝塔自动生成的 `proxy_set_header Host $host;`，请删除或改成上文的固定 Host；否则 Host 校验仍会失败。
-> 另外宝塔在重新保存反向代理表单时可能重写该配置文件，修改后请点开配置文件确认三条关键指令仍在。
+> 注意：确保代理没有把 `Host` 改成 `127.0.0.1:4310` 而又把 `Origin` 原样透传，否则写接口会返回 `403 forbidden origin`。宝塔在重新保存反向代理表单时可能重写该配置文件，修改后请点开配置文件确认关键指令仍在。
 
-#### 步骤 3：加访问保护（必做）
+#### 步骤 3：可选加固（推荐）
 
-任选其一或叠加使用：
+应用已内置登录鉴权，此外可叠加：
 
-- **密码访问**：站点设置 → 访问限制/密码访问（不同版本叫法：密码访问 / 认证），添加用户名密码（即 Nginx Basic Auth）。
 - **IP 白名单**：宝塔「安全 → 防火墙」或站点 Nginx 配置里只放行公司/家庭出口 IP。
 - **仅内网 / VPN 访问**：域名只解析到内网地址，或通过 VPN 接入后再访问。
+- **密码访问**：站点设置 → 访问限制/密码访问（Nginx Basic Auth），作为额外一层防护。
 
 #### 步骤 4：验证
 
 浏览器打开 `https://ocw.example.com`：
 
-- 输入密码后应能看到工作台界面；
+- 首次访问应看到「创建管理员」页面，创建后进入工作台；之后显示登录页；
 - 打开总览页等待几十秒，SSE 应能实时更新（Network 面板里 `/api/events` 保持长连接）；
-- 在「账号」或「设置」页执行一次写操作（保存设置/添加账号），能成功保存说明 Origin 已正确删除且 `X-OCW-Confirm` 正常透传；若返回 `403 forbidden origin`，回查 `proxy_set_header Origin "";` 是否生效。
+- 在「账号」或「设置」页执行一次写操作（保存设置/添加账号），能成功保存说明同源校验与 `X-OCW-Confirm` 正常；若返回 `403 forbidden origin`，回查代理的 `Host` 与 `X-Forwarded-Proto` 头。
+
+### 6.3 仅本机访问 / SSH 隧道
+
+如果不想对外开放任何端口，把启动脚本中的 `--host 0.0.0.0` 改为 `--host 127.0.0.1`（或在环境变量中设置 `OCW_HOST=127.0.0.1`），重启进程后只监听本机。远程通过 SSH 隧道访问：
+
+```bash
+ssh -N -o ServerAliveInterval=30 -L 4310:127.0.0.1:4310 root@你的服务器IP
+```
+
+保持终端不断开，本地浏览器访问：<http://127.0.0.1:4310>（首次访问同样引导创建管理员）。
+
+- 若本地 4310 被占用，可改成 `-L 14310:127.0.0.1:4310`，访问 <http://127.0.0.1:14310>。
+- 宝塔面板的 SSH 端口若不是 22，加 `-p 端口`。
 
 ---
 
 ## 7. 防火墙与安全
 
-- 宝塔 **安全 → 防火墙** 中**不要**放行 `4310`；如已自动加入请删除。
-- 云服务器（阿里云/腾讯云/华为云等）的**安全组**同样只放行 22（或自定义 SSH 端口）、80、443、宝塔面板端口，**不要**放行 4310。
-- `/www/ocw-data` 权限 `700`，属主与运行用户一致；`accounts.json`、`channels.json` 由程序写为 `0600`；不要把数据目录放到 `/www/wwwroot` 站点目录下。
+- 访问方式决定防火墙：直接远程访问需在宝塔防火墙/云安全组放行 `4310`（建议仅内网/临时）；使用反向代理或 SSH 隧道时**不要**对公网放行 4310。
+- 云服务器（阿里云/腾讯云/华为云等）的**安全组**放行 22（或自定义 SSH 端口）、80、443、宝塔面板端口，以及（仅在远程直连时）4310。
+- `/www/ocw-data` 权限 `700`，属主与运行用户一致；`auth.json`、`accounts.json`、`channels.json` 由程序写为 `0600`；不要把数据目录放到 `/www/wwwroot` 站点目录下。
+- 部署后立即打开页面创建管理员用户名和密码；公网/不可信网络访问使用 HTTPS + 反向代理，并建议叠加 IP 白名单 / VPN。
 - 使用 OpenCode Console 的 **Read only** 只读 key，不要用具备推理/写入权限的 key。
-- 域名访问必须加密码访问 / IP 白名单 / VPN；SSH 隧道则不暴露任何 Web 入口。
 - 宝塔面板本身也建议：修改默认端口、强密码、开启面板 SSL、限制面板访问 IP。
 
 ---
 
 ## 8. 首次使用
 
-通过隧道或域名打开 Web 后：
+通过 `http://服务器IP:4310`、隧道或域名打开 Web 后：
 
+0. **创建管理员**：首次访问进入「创建管理员」页面，设置管理员用户名和密码并自动登录；创建完成后入口关闭，之后只显示登录页。请部署后立即完成，避免被他人抢先创建；登录后可在「设置 → 登录账号」修改用户名/密码。
 1. **账号**：添加账号名称 + 只读 API key（`oc_sk_...`），点击「校验并添加」；可添加多个。用 `ocw.env` 注入的账号会显示为环境变量（只读）。
 2. **总览**：点刷新或等一次轮询（默认 45 秒），确认出现 5h / 周 / 月额度。
 3. **设置**：按需调整轮询间隔（5–600 秒）、通知总开关。
@@ -320,6 +328,8 @@ location ^~ / {
 ```bash
 su -s /bin/bash www -c '/www/server/nodejs/v22.xx.x/bin/node /www/wwwroot/opencode-workbench/dist/cli.mjs status --data-dir /www/ocw-data'
 su -s /bin/bash www -c '/www/server/nodejs/v22.xx.x/bin/node /www/wwwroot/opencode-workbench/dist/cli.mjs watch --once --data-dir /www/ocw-data'
+# 忘记密码/重置登录凭据（执行后重启 Node 项目，重新进入创建管理员流程）
+su -s /bin/bash www -c '/www/server/nodejs/v22.xx.x/bin/node /www/wwwroot/opencode-workbench/dist/cli.mjs reset-auth --data-dir /www/ocw-data'
 ```
 
 > 若账号是通过 `ocw.env` 环境变量提供，CLI 命令需先加载该文件，例如：
@@ -379,8 +389,8 @@ trap 'rm -rf "$TMP"' EXIT
 # 在线一致性备份数据库（自动包含 WAL 内容）
 sqlite3 "$DATA/workbench.db" ".backup '$TMP/workbench.db'"
 
-# 账号与通知渠道密钥
-for f in accounts.json channels.json; do
+# 登录凭据、账号与通知渠道密钥
+for f in auth.json accounts.json channels.json; do
   [ -f "$DATA/$f" ] && cp -p "$DATA/$f" "$TMP/$f"
 done
 
@@ -392,8 +402,8 @@ chmod 600 "$BACKUP_DIR"/ocw-*.tar.gz
 find "$BACKUP_DIR" -name 'ocw-*.tar.gz' -mtime +30 -delete
 ```
 
-- 备份包含 API key、SMTP 密码、企业微信 webhook，属于机密数据：`/www/backup/ocw` 权限 `700`，压缩包 `600`；如需异地保存请先加密（如 `gpg`/`age`）再同步。
-- 恢复：停止 Node 项目 → 解压备份包覆盖 `/www/ocw-data/` 下对应文件 → `chown -R www:www /www/ocw-data`、`chmod 700 /www/ocw-data`、`chmod 600 accounts.json channels.json` → 启动。
+- 备份包含登录凭据哈希/会话密钥、API key、SMTP 密码、企业微信 webhook，属于机密数据：`/www/backup/ocw` 权限 `700`，压缩包 `600`；如需异地保存请先加密（如 `gpg`/`age`）再同步。
+- 恢复：停止 Node 项目 → 解压备份包覆盖 `/www/ocw-data/` 下对应文件 → `chown -R www:www /www/ocw-data`、`chmod 700 /www/ocw-data`、`chmod 600 auth.json accounts.json channels.json` → 启动。
 
 ---
 
@@ -401,27 +411,28 @@ find "$BACKUP_DIR" -name 'ocw-*.tar.gz' -mtime +30 -delete
 
 | 现象 | 原因与处理 |
 |---|---|
-| 访问域名返回 `{"error":"forbidden host"}` | 反向代理把 Host 转发成了域名。在 Nginx 代理配置里设置 `proxy_set_header Host 127.0.0.1:4310;`，删除 `Host $host`；并确保没有启用宝塔 Node 项目的「域名映射」。 |
-| 添加账号/保存设置返回 `{"error":"forbidden origin"}` | 代理未删除浏览器 Origin 头。在代理配置里加 `proxy_set_header Origin "";`，重载 Nginx。 |
-| 域名 502 Bad Gateway | Node 进程未运行或端口不对。在宝塔 Node 项目/PM2/Supervisor 查看日志；确认 `ss -ltnp \| grep 4310` 有监听，且是 `127.0.0.1:4310`。 |
+| 浏览器显示登录页 / 接口返回 401 | 正常：除公开接口外都需要登录。首次访问先完成「创建管理员」，之后在登录页登录。 |
+| 页面一直停留在「创建管理员」或提示已完成初始化 | 数据目录 `auth.json` 是否存在决定初始化状态；忘记密码可停服执行 `reset-auth`（见第 8 节）后启动重新创建管理员。 |
+| 添加账号/保存设置返回 `{"error":"forbidden origin"}` | 代理改写了 Host 但保留了浏览器原 Origin，导致不同源。让代理保留原始 Host（`proxy_set_header Host $host;`），不要设置 `Host 127.0.0.1:4310` 或清空 Origin。 |
+| 域名 502 Bad Gateway | Node 进程未运行或端口不对。在宝塔 Node 项目/PM2/Supervisor 查看日志；确认 `ss -ltnp` 有 4310 监听（默认 `0.0.0.0:4310`，仅本机模式为 `127.0.0.1:4310`）。 |
 | `curl 127.0.0.1:4310/api/health` 正常，但网页打不开 | 反向代理未生效或 SSL/防火墙问题；检查 Nginx 配置与域名解析、放行 443。 |
-| 页面实时数据不更新 / SSE 断线 | 代理未关闭缓冲或超时太短。确认 `proxy_buffering off;`、`proxy_cache off;`、`proxy_read_timeout 3600s;`、`proxy_http_version 1.1;`、`proxy_set_header Connection "";`。 |
+| 页面实时数据不更新 / SSE 断线 | 未登录（SSE 需登录）或代理未关闭缓冲/超时太短。确认已登录并检查 `proxy_buffering off;`、`proxy_cache off;`、`proxy_read_timeout 3600s;`、`proxy_http_version 1.1;`、`proxy_set_header Connection "";`。 |
 | 启动报 `EACCES` / `SQLITE_CANTOPEN` | 数据目录属主与运行用户不一致。`chown -R www:www /www/ocw-data`（运行用户是 www 时）。 |
 | 启动报 `Cannot find module better-sqlite3` 或 `NODE_MODULE_VERSION` 不匹配 | 构建与运行使用的 Node 版本不同。用 Node 22 重新 `npm ci`（或 `npm rebuild better-sqlite3`），并确认启动脚本/Node 项目选择的是 22.x。 |
 | `better-sqlite3` 安装失败 | 安装 `build-essential python3`（CentOS 为 `gcc-c++ make python3`），或用第 2.2 节的二进制镜像重试。 |
 | 宝塔终端里 `node -v` 不是 22 | 在「Node 版本管理器」设置默认版本，或启动脚本改用 Node 22 绝对路径。 |
-| 访问 `http://服务器IP:4310` 能打开 | 危险信号：说明进程监听在 `0.0.0.0` 或被反代暴露。改为 `--host 127.0.0.1` / 启动脚本固定 `127.0.0.1`，删除防火墙 4310 放行。 |
-| 改了反向代理配置又被还原 | 宝塔重新保存代理表单会重写 `proxy/*.conf`。修改后确认三条关键指令仍在；或在面板代理设置中保存后再手工检查文件。 |
+| 访问 `http://服务器IP:4310` 能打开但没有登录就直接看到工作台数据 | 异常：确认没有绕过认证（升级后应出现登录页/创建管理员页）；若仍异常请检查 `dist/cli.mjs` 是否为最新构建。 |
+| 改了反向代理配置又被还原 | 宝塔重新保存代理表单会重写 `proxy/*.conf`。修改后确认 `Host $host`、`X-Forwarded-Proto`、SSE 缓冲配置仍在；或在面板代理设置中保存后再手工检查文件。 |
 | 升级后页面 404 或提示 Web UI not built | `dist/web` 未构建。重新执行 `npm run build` 并确认 `dist/web/index.html` 存在，再重启进程。 |
 
 ---
 
 ## 12. 安全清单（宝塔版）
 
-- [ ] 宝塔防火墙与云安全组**未放行** 4310；服务只监听 `127.0.0.1:4310`。
-- [ ] 进程以 `www`（或专用低权限用户）运行，`/www/ocw-data` 权限 `700` 且属主一致。
-- [ ] 未启用 Node 项目的域名映射；域名访问通过手动 Nginx 反代，且已设置 `Host 127.0.0.1:4310` 与 `Origin ""`。
-- [ ] 域名访问启用 HTTPS + 密码访问 / IP 白名单 / VPN。
+- [ ] 部署后已立即打开页面创建管理员用户名和密码；密码足够强、不与其他服务共用。
+- [ ] 远程访问方式已明确：直接访问时防火墙/云安全组仅对需要来源放行 4310 且优先 HTTPS；或使用 HTTPS 反向代理 / `--host 127.0.0.1` + SSH 隧道。
+- [ ] 进程以 `www`（或专用低权限用户）运行，`/www/ocw-data` 权限 `700` 且属主一致；`auth.json`、`accounts.json`、`channels.json` 权限 600。
+- [ ] 域名访问通过 Nginx 反代并启用 HTTPS，代理保留原始 Host、传递 `X-Forwarded-Proto`，并建议叠加 IP 白名单 / VPN / Basic Auth。
 - [ ] 使用 Console **Read only** 只读 API key；`ocw.env` 权限 640、属主 `root:www`。
-- [ ] 宝塔计划任务每日备份 `/www/ocw-data`，备份目录与压缩包仅管理员可读。
+- [ ] 宝塔计划任务每日备份 `/www/ocw-data`（含 `auth.json`），备份目录与压缩包仅管理员可读。
 - [ ] 宝塔面板本身已改端口、强密码、面板 SSL、限制访问 IP。

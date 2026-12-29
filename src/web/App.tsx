@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ComponentType } from 'react'
+import { authStatus, logout, type AuthStatus, type AuthUser } from './api'
+import { AuthScreen } from './AuthGate'
 import { OverviewPage } from './pages/Overview'
 import { AccountsPage } from './pages/Accounts'
 import { UsagePage } from './pages/Usage'
@@ -29,7 +31,7 @@ function resolve(pathname: string): NavItem {
   return NAV[0]
 }
 
-export function App() {
+function Workbench({ username, onLogout }: { username: string; onLogout: () => void }) {
   const [path, setPath] = useState(() => window.location.pathname)
   const [tick, setTick] = useState(0)
 
@@ -93,7 +95,12 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <span className="dot" /> 本地运行 · 数据不出本机
+          <div className="sidebar-user" title={username}>
+            已登录：{username}
+          </div>
+          <button className="sidebar-logout" onClick={onLogout}>
+            退出登录
+          </button>
         </div>
       </aside>
       <main className="main">
@@ -105,4 +112,63 @@ export function App() {
       </main>
     </div>
   )
+}
+
+export function App() {
+  const [auth, setAuth] = useState<AuthStatus | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      setAuth(await authStatus())
+    } catch {
+      setAuth({ requiresSetup: false, authenticated: false })
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setAuth((prev) => (prev ? { requiresSetup: false, authenticated: false } : prev))
+    }
+    const onUserUpdated = (event: Event) => {
+      const username = (event as CustomEvent<{ username?: string }>).detail?.username
+      if (typeof username === 'string' && username) {
+        setAuth((prev) => (prev ? { ...prev, username } : prev))
+      }
+    }
+    window.addEventListener('ocw:unauthorized', onUnauthorized)
+    window.addEventListener('ocw:user-updated', onUserUpdated)
+    return () => {
+      window.removeEventListener('ocw:unauthorized', onUnauthorized)
+      window.removeEventListener('ocw:user-updated', onUserUpdated)
+    }
+  }, [])
+
+  if (!auth) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-card muted">加载中…</div>
+      </div>
+    )
+  }
+
+  if (auth.requiresSetup || !auth.authenticated) {
+    return (
+      <AuthScreen
+        status={auth}
+        onAuthenticated={(user: AuthUser) => setAuth({ requiresSetup: false, authenticated: true, username: user.username })}
+      />
+    )
+  }
+
+  const handleLogout = () => {
+    void logout()
+      .catch(() => undefined)
+      .finally(() => setAuth({ requiresSetup: false, authenticated: false }))
+  }
+
+  return <Workbench username={auth.username ?? 'admin'} onLogout={handleLogout} />
 }

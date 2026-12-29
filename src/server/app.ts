@@ -1,15 +1,24 @@
 import { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AlertRuleInput } from '../core/types'
 import type { WorkbenchCore } from './workbench'
 import { AccountServiceError } from '../accounts/service'
+import { AuthError, SESSION_COOKIE } from '../auth/service'
 import { normalizeUsageRange } from '../console/usage'
 import { NotificationChannelError } from '../notifications/types'
-import { alertEventsResponse, accountsResponse, healthResponse, quotasResponse } from './views'
+import { HEALTH_VERSION, alertEventsResponse, accountsResponse, healthResponse, quotasResponse } from './views'
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+const PUBLIC_API_PATHS = new Set([
+  '/api/health',
+  '/api/auth/status',
+  '/api/auth/setup',
+  '/api/auth/login',
+  '/api/auth/logout',
+])
+
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -23,19 +32,75 @@ const MIME: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 }
 
-function hostnameFrom(hostHeader: string | undefined, requestUrl: string): string {
-  if (hostHeader) {
+function normalizeHost(host: string): string {
+  const lower = host.trim().toLowerCase()
+  if (lower.endsWith(':80')) return lower.slice(0, -3)
+  if (lower.endsWith(':443')) return lower.slice(0, -4)
+  return lower
+}
+
+/**
+ * Remote access is enabled by default, so the Host header is no longer restricted
+ * to loopback names. When a browser sends an Origin header, it must still be
+ * same-host with the request (Host header or request URL) to block cross-site requests.
+ */
+function originMatchesHost(origin: string, hostHeader: string | undefined, requestUrl: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    return false
+  }
+  let expectedHost: string
+  if (hostHeader && hostHeader.trim()) {
+    expectedHost = normalizeHost(hostHeader)
+  } else {
     try {
-      return new URL(`http://${hostHeader}`).hostname
+      expectedHost = normalizeHost(new URL(requestUrl).host)
     } catch {
-      return hostHeader.split(':')[0]
+      return false
     }
   }
+  return normalizeHost(parsed.host) === expectedHost
+}
+
+function clientIp(c: any): string {
   try {
-    return new URL(requestUrl).hostname
+    const address = c.env?.incoming?.socket?.remoteAddress
+    if (typeof address === 'string' && address) return address
   } catch {
-    return ''
+    // ignore
   }
+  const forwarded = c.req.header('x-forwarded-for')
+  if (typeof forwarded === 'string' && forwarded.trim()) return forwarded.split(',')[0].trim()
+  const realIp = c.req.header('x-real-ip')
+  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim()
+  return 'local'
+}
+
+function requestIsHttps(c: any): boolean {
+  const proto = c.req.header('x-forwarded-proto')
+  if (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https') return true
+  try {
+    return new URL(c.req.url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function setSessionCookie(c: any, token: string, maxAgeSeconds: number): void {
+  setCookie(c, SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: maxAgeSeconds,
+    secure: requestIsHttps(c),
+  })
+}
+
+function authError(c: any, error: unknown): Response {
+  if (error instanceof AuthError) return c.json({ error: error.message }, error.status as any)
+  return c.json({ error: errorMessage(error) }, 500)
 }
 
 function confirmed(c: { req: { header: (name: string) => string | undefined } }): boolean {
@@ -95,25 +160,93 @@ export function createApp(core: WorkbenchCore): Hono {
   const app = new Hono()
 
   app.use('*', async (c, next) => {
-    const hostname = hostnameFrom(c.req.header('host'), c.req.url)
-    if (!LOCAL_HOSTS.has(hostname)) {
-      return c.json({ error: 'forbidden host' }, 403)
-    }
     const origin = c.req.header('origin')
-    if (origin) {
-      try {
-        const originHost = new URL(origin).hostname
-        if (!LOCAL_HOSTS.has(originHost)) return c.json({ error: 'forbidden origin' }, 403)
-      } catch {
-        return c.json({ error: 'forbidden origin' }, 403)
-      }
+    if (origin !== undefined && !originMatchesHost(origin, c.req.header('host'), c.req.url)) {
+      return c.json({ error: 'forbidden origin' }, 403)
+    }
+    await next()
+  })
+
+  app.use('/api/*', async (c, next) => {
+    const pathname = new URL(c.req.url).pathname
+    if (PUBLIC_API_PATHS.has(pathname)) return next()
+    const token = getCookie(c, SESSION_COOKIE)
+    if (!core.auth.hasValidSession(token)) {
+      return c.json({ error: '未登录或登录已过期' }, 401)
     }
     await next()
   })
 
   const deps = () => ({ repo: core.repo, registry: core.registry, poller: core.poller, notifications: core.notifications })
 
+  app.get('/api/auth/status', (c) => {
+    const token = getCookie(c, SESSION_COOKIE)
+    return c.json(core.auth.status(token))
+  })
+
+  app.post('/api/auth/setup', async (c) => {
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400)
+    }
+    try {
+      const input = (body ?? {}) as { username?: unknown; password?: unknown }
+      const result = core.auth.setup(input)
+      setSessionCookie(c, result.token, result.maxAgeSeconds)
+      return c.json({ ok: true, user: result.user })
+    } catch (error) {
+      return authError(c, error)
+    }
+  })
+
+  app.post('/api/auth/login', async (c) => {
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400)
+    }
+    try {
+      const input = (body ?? {}) as { username?: unknown; password?: unknown; remember?: unknown }
+      const result = core.auth.login(input, clientIp(c))
+      setSessionCookie(c, result.token, result.maxAgeSeconds)
+      return c.json({ ok: true, user: result.user })
+    } catch (error) {
+      return authError(c, error)
+    }
+  })
+
+  app.post('/api/auth/logout', (c) => {
+    deleteCookie(c, SESSION_COOKIE, { path: '/' })
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/auth/account', async (c) => {
+    if (!confirmed(c)) return c.json({ error: 'confirmation_required: 缺少 X-OCW-Confirm: true' }, 400)
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return c.json({ error: '请求体必须是 JSON' }, 400)
+    }
+    const token = getCookie(c, SESSION_COOKIE)
+    try {
+      const input = (body ?? {}) as { currentPassword?: unknown; username?: unknown; newPassword?: unknown }
+      const result = core.auth.changeAccount(token, input)
+      setSessionCookie(c, result.token, result.maxAgeSeconds)
+      return c.json({ ok: true, user: result.user })
+    } catch (error) {
+      return authError(c, error)
+    }
+  })
+
   app.get('/api/health', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE)
+    if (!core.auth.hasValidSession(token)) {
+      return c.json({ ok: true, version: HEALTH_VERSION, now: Date.now() })
+    }
     return c.json(await healthResponse(deps()))
   })
 

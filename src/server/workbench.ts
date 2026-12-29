@@ -5,6 +5,8 @@ import { openDb, type Db } from '../store/db'
 import { Repository } from '../store/repository'
 import { AccountStore } from '../accounts/store'
 import { AccountService } from '../accounts/service'
+import { AuthStore } from '../auth/store'
+import { AuthService } from '../auth/service'
 import { ConsoleApiClient } from '../console/client'
 import { aggregateUsageRows, emptyUsageResult, parseUsageCsv } from '../console/usage'
 import { AdapterRegistry, createDefaultAdapters } from '../adapters/registry'
@@ -30,6 +32,7 @@ export interface WorkbenchCore {
   engine: AlertEngine
   notifications: NotificationService
   poller: Poller
+  auth: AuthService
   aggregateUsage(range: UsageRange): Promise<UsageResult>
 }
 
@@ -66,6 +69,7 @@ export function createWorkbench(options: WorkbenchOptions = {}): Workbench {
     userAgent: config.httpUserAgent,
   })
   const poller = new Poller({ config, repo, accounts, registry, events, engine, notifications })
+  const auth = new AuthService({ store: new AuthStore(config.authPath) })
 
   const aggregateUsage = async (range: UsageRange): Promise<UsageResult> => {
     const now = Date.now()
@@ -119,6 +123,7 @@ export function createWorkbench(options: WorkbenchOptions = {}): Workbench {
     engine,
     notifications,
     poller,
+    auth,
     aggregateUsage,
   }
   const app = createApp(core)

@@ -6,6 +6,7 @@ import { defaultConfig } from '../src/core/config'
 import { createWorkbench, type Workbench } from '../src/server/workbench'
 import {
   FAKE_SECRETS,
+  createTestAdmin,
   defaultFakeAccounts,
   startFakeConsoleApi,
   tempDir,
@@ -69,11 +70,15 @@ async function setup(
     webDistDir: path.resolve('dist/web'),
   })
   const wb = createWorkbench({ config })
+  const cookie = await createTestAdmin(wb)
   return {
     wb,
     fake,
     dataDir,
     dir,
+    cookie,
+    call: (method: string, urlPath: string, opts: CallOpts = {}) =>
+      call(wb, method, urlPath, { ...opts, headers: { cookie, ...(opts.headers ?? {}) } }),
     close: async () => {
       await wb.close()
       await fake.close()
@@ -89,7 +94,7 @@ describe('HTTP API (Console API key mode)', () => {
   it('lists accounts with workspace metadata from /api/v2/me and no secrets', async () => {
     const ctx = await setup()
     try {
-      const res = await call(ctx.wb, 'GET', '/api/accounts')
+      const res = await ctx.call('GET', '/api/accounts')
       expect(res.status).toBe(200)
       const items = res.json.items as any[]
       expect((items as any[]).map((i) => i.name).sort()).toEqual(['Expired', 'One', 'Three', 'Two'])
@@ -114,7 +119,7 @@ describe('HTTP API (Console API key mode)', () => {
       expect(exp.lastError).toContain('凭证失效')
       for (const secret of FAKE_SECRETS) expect(res.text).not.toContain(secret)
 
-      const sync = await call(ctx.wb, 'POST', '/api/accounts/sync')
+      const sync = await ctx.call('POST', '/api/accounts/sync')
       expect(sync.status).toBe(200)
       expect((sync.json.items as any[]).length).toBe(4)
     } finally {
@@ -136,41 +141,41 @@ describe('HTTP API (Console API key mode)', () => {
         keyPrefix: 'oc_sk_new',
       })
 
-      const noConfirm = await call(ctx.wb, 'POST', '/api/accounts', { body: { label: 'New', apiKey: 'new-key' } })
+      const noConfirm = await ctx.call('POST', '/api/accounts', { body: { label: 'New', apiKey: 'new-key' } })
       expect(noConfirm.status).toBe(400)
-      const added = await call(ctx.wb, 'POST', '/api/accounts', { body: { name: 'New Account', apiKey: 'new-key' }, headers: CONFIRM })
+      const added = await ctx.call('POST', '/api/accounts', { body: { name: 'New Account', apiKey: 'new-key' }, headers: CONFIRM })
       expect(added.status).toBe(200)
       expect(added.json.item).toMatchObject({ name: 'New Account', label: 'New Account', workspaceName: 'New Workspace', identity: 'new@example.com' })
       expect(added.text).not.toContain('new-key')
       const newId = added.json.item.credentialId as string
       expect(JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'accounts.json'), 'utf8')).accounts.some((a: any) => a.apiKey === 'new-key')).toBe(true)
 
-      const dup = await call(ctx.wb, 'POST', '/api/accounts', { body: { apiKey: 'new-key' }, headers: CONFIRM })
+      const dup = await ctx.call('POST', '/api/accounts', { body: { apiKey: 'new-key' }, headers: CONFIRM })
       expect(dup.status).toBe(409)
-      const invalid = await call(ctx.wb, 'POST', '/api/accounts', { body: { apiKey: 'unknown-key' }, headers: CONFIRM })
+      const invalid = await ctx.call('POST', '/api/accounts', { body: { apiKey: 'unknown-key' }, headers: CONFIRM })
       expect(invalid.status).toBe(400)
       expect(invalid.json.error).toContain('API key 校验失败')
-      const empty = await call(ctx.wb, 'POST', '/api/accounts', { body: { apiKey: '' }, headers: CONFIRM })
+      const empty = await ctx.call('POST', '/api/accounts', { body: { apiKey: '' }, headers: CONFIRM })
       expect(empty.status).toBe(400)
 
-      const patchNoConfirm = await call(ctx.wb, 'PATCH', `/api/accounts/${newId}`, { body: { label: 'X' } })
+      const patchNoConfirm = await ctx.call('PATCH', `/api/accounts/${newId}`, { body: { label: 'X' } })
       expect(patchNoConfirm.status).toBe(400)
-      const patched = await call(ctx.wb, 'PATCH', `/api/accounts/${newId}`, { body: { name: 'Renamed Account' }, headers: CONFIRM })
+      const patched = await ctx.call('PATCH', `/api/accounts/${newId}`, { body: { name: 'Renamed Account' }, headers: CONFIRM })
       expect(patched.status).toBe(200)
       expect(patched.json.item.name).toBe('Renamed Account')
       expect(patched.json.item.label).toBe('Renamed Account')
-      const listed = await call(ctx.wb, 'GET', '/api/accounts')
+      const listed = await ctx.call('GET', '/api/accounts')
       expect((listed.json.items as any[]).find((i) => i.credentialId === newId).name).toBe('Renamed Account')
 
-      const delNoConfirm = await call(ctx.wb, 'DELETE', `/api/accounts/${newId}`)
+      const delNoConfirm = await ctx.call('DELETE', `/api/accounts/${newId}`)
       expect(delNoConfirm.status).toBe(400)
-      const deleted = await call(ctx.wb, 'DELETE', `/api/accounts/${newId}`, { headers: CONFIRM })
+      const deleted = await ctx.call('DELETE', `/api/accounts/${newId}`, { headers: CONFIRM })
       expect(deleted.status).toBe(200)
-      const after = await call(ctx.wb, 'GET', '/api/accounts')
+      const after = await ctx.call('GET', '/api/accounts')
       expect((after.json.items as any[]).some((i) => i.credentialId === newId)).toBe(false)
       expect(JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'accounts.json'), 'utf8')).accounts.some((a: any) => a.apiKey === 'new-key')).toBe(false)
 
-      const activate = await call(ctx.wb, 'POST', '/api/accounts/acct-1/activate', { headers: CONFIRM })
+      const activate = await ctx.call('POST', '/api/accounts/acct-1/activate', { headers: CONFIRM })
       expect(activate.status).toBe(400)
       expect(activate.json.error).toContain('不支持切换')
     } finally {
@@ -181,15 +186,15 @@ describe('HTTP API (Console API key mode)', () => {
   it('treats env-provided keys as read-only accounts', async () => {
     const ctx = await setup({ accounts: [], env: { OCW_CONSOLE_API_KEY: 'readonly-key-1' } })
     try {
-      const res = await call(ctx.wb, 'GET', '/api/accounts')
+      const res = await ctx.call('GET', '/api/accounts')
       expect(res.status).toBe(200)
       const items = res.json.items as any[]
       expect(items).toHaveLength(1)
       expect(items[0]).toMatchObject({ source: 'env', workspaceName: 'Workspace One', readonly: true })
       const id = items[0].credentialId as string
-      const patch = await call(ctx.wb, 'PATCH', `/api/accounts/${encodeURIComponent(id)}`, { body: { label: 'X' }, headers: CONFIRM })
+      const patch = await ctx.call('PATCH', `/api/accounts/${encodeURIComponent(id)}`, { body: { label: 'X' }, headers: CONFIRM })
       expect(patch.status).toBe(400)
-      const del = await call(ctx.wb, 'DELETE', `/api/accounts/${encodeURIComponent(id)}`, { headers: CONFIRM })
+      const del = await ctx.call('DELETE', `/api/accounts/${encodeURIComponent(id)}`, { headers: CONFIRM })
       expect(del.status).toBe(400)
     } finally {
       await ctx.close()
@@ -199,7 +204,7 @@ describe('HTTP API (Console API key mode)', () => {
   it('refreshes quotas per account, derives statuses, records alerts and dedupes windows', async () => {
     const ctx = await setup()
     try {
-      const res = await call(ctx.wb, 'POST', '/api/quotas/refresh')
+      const res = await ctx.call('POST', '/api/quotas/refresh')
       expect(res.status).toBe(200)
       expect(res.json.pollIntervalMs).toBe(45000)
       expect(res.json.staleAfterMs).toBe(135000)
@@ -226,18 +231,18 @@ describe('HTTP API (Console API key mode)', () => {
 
       for (const secret of FAKE_SECRETS) expect(res.text).not.toContain(secret)
 
-      const events1 = await call(ctx.wb, 'GET', '/api/alerts/events?limit=50')
+      const events1 = await ctx.call('GET', '/api/alerts/events?limit=50')
       const critical = (events1.json.items as any[]).find((e) => e.credentialId === 'acct-2' && e.meterKey === 'monthly')
       expect(critical).toMatchObject({ severity: 'critical', threshold: 95, value: 96, source: 'official', label: 'Two' })
       const countBefore = (events1.json.items as any[]).length
       expect(countBefore).toBeGreaterThanOrEqual(1)
 
-      const res2 = await call(ctx.wb, 'POST', '/api/quotas/refresh')
+      const res2 = await ctx.call('POST', '/api/quotas/refresh')
       expect(res2.status).toBe(200)
-      const events2 = await call(ctx.wb, 'GET', '/api/alerts/events?limit=50')
+      const events2 = await ctx.call('GET', '/api/alerts/events?limit=50')
       expect((events2.json.items as any[]).length).toBe(countBefore)
 
-      const health = await call(ctx.wb, 'GET', '/api/health')
+      const health = await ctx.call('GET', '/api/health')
       expect(health.status).toBe(200)
       expect(health.json).toMatchObject({ ok: true, mode: 'console-api-key', accounts: { total: 4, withWorkspace: 3 } })
     } finally {
@@ -248,8 +253,8 @@ describe('HTTP API (Console API key mode)', () => {
   it('serves cached quotas and computes stale from fetchedAt and poll interval', async () => {
     const ctx = await setup()
     try {
-      await call(ctx.wb, 'POST', '/api/quotas/refresh')
-      const cached = await call(ctx.wb, 'GET', '/api/quotas')
+      await ctx.call('POST', '/api/quotas/refresh')
+      const cached = await ctx.call('GET', '/api/quotas')
       expect(cached.status).toBe(200)
       const before = (cached.json.items as any[]).find((i) => i.credentialId === 'acct-1')
       expect(before.stale).toBe(false)
@@ -257,7 +262,7 @@ describe('HTTP API (Console API key mode)', () => {
 
       const old = Date.now() - 200000
       ctx.wb.db.prepare('UPDATE quota_snapshot SET fetched_at = ? WHERE credential_id = ?').run(old, 'acct-1')
-      const staleRes = await call(ctx.wb, 'GET', '/api/quotas')
+      const staleRes = await ctx.call('GET', '/api/quotas')
       expect((staleRes.json.items as any[]).find((i) => i.credentialId === 'acct-1').stale).toBe(true)
     } finally {
       await ctx.close()
@@ -268,7 +273,7 @@ describe('HTTP API (Console API key mode)', () => {
     const ctx = await setup()
     try {
       ctx.fake.state.requestLog.length = 0
-      const res = await call(ctx.wb, 'GET', '/api/usage?range=7d')
+      const res = await ctx.call('GET', '/api/usage?range=7d')
       expect(res.status).toBe(200)
       expect(res.json).toMatchObject({ range: '7d', label: '官方用量', available: true, error: null })
       expect(res.json.totals.requests).toBe(20)
@@ -283,8 +288,8 @@ describe('HTTP API (Console API key mode)', () => {
       expect(exportReqs).toHaveLength(2)
       for (const secret of FAKE_SECRETS) expect(res.text).not.toContain(secret)
 
-      expect((await call(ctx.wb, 'GET', '/api/usage?range=30d')).status).toBe(200)
-      expect((await call(ctx.wb, 'GET', '/api/usage?range=24h')).status).toBe(400)
+      expect((await ctx.call('GET', '/api/usage?range=30d')).status).toBe(200)
+      expect((await ctx.call('GET', '/api/usage?range=24h')).status).toBe(400)
     } finally {
       await ctx.close()
     }
@@ -293,7 +298,7 @@ describe('HTTP API (Console API key mode)', () => {
   it('returns readable unavailable usage state when the key lacks usage permission', async () => {
     const ctx = await setup({ accounts: [{ id: 'acct-noperm', label: 'NoPerm', apiKey: 'no-usage-perm-key' }] })
     try {
-      const res = await call(ctx.wb, 'GET', '/api/usage?range=7d')
+      const res = await ctx.call('GET', '/api/usage?range=7d')
       expect(res.status).toBe(200)
       expect(res.json).toMatchObject({ available: false })
       expect(res.json.error).toContain('无权限导出用量')
@@ -303,14 +308,32 @@ describe('HTTP API (Console API key mode)', () => {
     }
   })
 
-  it('rejects foreign Host/Origin and accepts local requests', async () => {
+  it('accepts remote Host headers and rejects cross-site Origin', async () => {
     const ctx = await setup()
     try {
-      expect((await call(ctx.wb, 'GET', '/api/health', { url: 'http://evil.example/api/health' })).status).toBe(403)
+      // Host is no longer restricted to loopback, so remote hosts work for public and authenticated requests.
+      const remoteHealth = await call(ctx.wb, 'GET', '/api/health', { url: 'http://192.168.1.20:4310/api/health' })
+      expect(remoteHealth.status).toBe(200)
+      expect(remoteHealth.json).toEqual({ ok: true, version: '0.1.0', now: expect.any(Number) })
+      const remoteAccounts = await call(ctx.wb, 'GET', '/api/accounts', {
+        url: 'http://192.168.1.20:4310/api/accounts',
+        headers: { cookie: ctx.cookie },
+      })
+      expect(remoteAccounts.status).toBe(200)
+      const sameOriginRemote = await call(ctx.wb, 'GET', '/api/health', {
+        url: 'https://ocw.example.com/api/health',
+        headers: { origin: 'https://ocw.example.com' },
+      })
+      expect(sameOriginRemote.status).toBe(200)
+
+      // Cross-site Origin is rejected even on public endpoints.
       expect((await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'http://evil.example' } })).status).toBe(403)
       expect((await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'not-a-url' } })).status).toBe(403)
       expect((await call(ctx.wb, 'GET', '/api/health', { headers: { origin: 'http://127.0.0.1:4310' } })).status).toBe(200)
-      expect((await call(ctx.wb, 'GET', '/api/events', { url: 'http://evil.example/api/events' })).status).toBe(403)
+      expect((await call(ctx.wb, 'GET', '/api/health', { url: 'http://192.168.1.20:4310/api/health', headers: { origin: 'http://192.168.1.20:9999' } })).status).toBe(403)
+
+      // Unauthenticated protected API with a remote Host is still rejected by auth (401, not 403).
+      expect((await call(ctx.wb, 'GET', '/api/events', { url: 'http://evil.example/api/events' })).status).toBe(401)
     } finally {
       await ctx.close()
     }
@@ -319,22 +342,22 @@ describe('HTTP API (Console API key mode)', () => {
   it('validates settings and alert rules updates', async () => {
     const ctx = await setup()
     try {
-      expect((await call(ctx.wb, 'GET', '/api/settings')).json).toEqual({ pollIntervalMs: 45000, notifyEnabled: true, debugRawSnapshots: false })
-      const updated = await call(ctx.wb, 'PUT', '/api/settings', { body: { pollIntervalMs: 60000, notifyEnabled: false, debugRawSnapshots: true } })
+      expect((await ctx.call('GET', '/api/settings')).json).toEqual({ pollIntervalMs: 45000, notifyEnabled: true, debugRawSnapshots: false })
+      const updated = await ctx.call('PUT', '/api/settings', { body: { pollIntervalMs: 60000, notifyEnabled: false, debugRawSnapshots: true } })
       expect(updated.status).toBe(200)
       expect(updated.json).toEqual({ pollIntervalMs: 60000, notifyEnabled: false, debugRawSnapshots: true })
-      expect((await call(ctx.wb, 'PUT', '/api/settings', { body: { pollIntervalMs: 1000 } })).status).toBe(400)
-      expect((await call(ctx.wb, 'PUT', '/api/settings', { body: { notifyEnabled: 'yes' } })).status).toBe(400)
+      expect((await ctx.call('PUT', '/api/settings', { body: { pollIntervalMs: 1000 } })).status).toBe(400)
+      expect((await ctx.call('PUT', '/api/settings', { body: { notifyEnabled: 'yes' } })).status).toBe(400)
 
-      expect((await call(ctx.wb, 'GET', '/api/alerts/rules')).json.items).toHaveLength(2)
-      const replaced = await call(ctx.wb, 'PUT', '/api/alerts/rules', {
+      expect((await ctx.call('GET', '/api/alerts/rules')).json.items).toHaveLength(2)
+      const replaced = await ctx.call('PUT', '/api/alerts/rules', {
         body: { rules: [{ credentialId: null, meterKey: 'monthly', threshold: 50, severity: 'warning', enabled: true }] },
       })
       expect(replaced.status).toBe(200)
       expect(replaced.json.items).toHaveLength(1)
       expect(replaced.json.items[0]).toMatchObject({ meterKey: 'monthly', threshold: 50, severity: 'warning', enabled: true })
-      expect((await call(ctx.wb, 'PUT', '/api/alerts/rules', { body: { rules: [{ meterKey: '*', threshold: 101, severity: 'warning' }] } })).status).toBe(400)
-      expect((await call(ctx.wb, 'PUT', '/api/alerts/rules', { body: {} })).status).toBe(400)
+      expect((await ctx.call('PUT', '/api/alerts/rules', { body: { rules: [{ meterKey: '*', threshold: 101, severity: 'warning' }] } })).status).toBe(400)
+      expect((await ctx.call('PUT', '/api/alerts/rules', { body: {} })).status).toBe(400)
     } finally {
       await ctx.close()
     }
@@ -343,11 +366,11 @@ describe('HTTP API (Console API key mode)', () => {
   it('keeps API keys out of API responses, SPA/static files and workbench.db', async () => {
     const ctx = await setup()
     try {
-      await call(ctx.wb, 'GET', '/api/accounts')
-      const refresh = await call(ctx.wb, 'POST', '/api/quotas/refresh')
-      const events = await call(ctx.wb, 'GET', '/api/alerts/events?limit=100')
-      const quotas = await call(ctx.wb, 'GET', '/api/quotas')
-      const usage = await call(ctx.wb, 'GET', '/api/usage?range=7d')
+      await ctx.call('GET', '/api/accounts')
+      const refresh = await ctx.call('POST', '/api/quotas/refresh')
+      const events = await ctx.call('GET', '/api/alerts/events?limit=100')
+      const quotas = await ctx.call('GET', '/api/quotas')
+      const usage = await ctx.call('GET', '/api/usage?range=7d')
       for (const text of [refresh.text, events.text, quotas.text, usage.text]) {
         for (const secret of FAKE_SECRETS) expect(text).not.toContain(secret)
       }
@@ -362,7 +385,7 @@ describe('HTTP API (Console API key mode)', () => {
         expect(suspicious, `${name} columns`).toEqual([])
       }
 
-      const viaStatic = await call(ctx.wb, 'GET', '/accounts.json')
+      const viaStatic = await ctx.call('GET', '/accounts.json')
       for (const secret of FAKE_SECRETS) expect(viaStatic.text).not.toContain(secret)
       const accountsFile = fs.readFileSync(path.join(ctx.dataDir, 'accounts.json'), 'utf8')
       expect(accountsFile).toContain('readonly-key-1')
@@ -388,14 +411,16 @@ describe('HTTP API (Console API key mode)', () => {
       webDistDir: path.resolve('dist/web'),
     }
     const wb1 = createWorkbench({ config: defaultConfig(cfg) })
+    let cookie = ''
     try {
-      await call(wb1, 'POST', '/api/quotas/refresh')
+      cookie = await createTestAdmin(wb1)
+      await call(wb1, 'POST', '/api/quotas/refresh', { headers: { cookie } })
     } finally {
       await wb1.close()
     }
     const wb2 = createWorkbench({ config: defaultConfig(cfg) })
     try {
-      const r2 = await call(wb2, 'GET', '/api/quotas')
+      const r2 = await call(wb2, 'GET', '/api/quotas', { headers: { cookie } })
       expect(r2.status).toBe(200)
       const item = (r2.json.items as any[]).find((i) => i.credentialId === 'acct-2')
       expect(item.snapshot.meters.find((m: any) => m.key === 'monthly').percent).toBe(96)
@@ -414,7 +439,7 @@ describe('HTTP API (Console API key mode)', () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 50))
       const controller = new AbortController()
-      const res = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: controller.signal })
+      const res = await fetch(`http://127.0.0.1:${port}/api/events`, { headers: { cookie: ctx.cookie }, signal: controller.signal })
       expect(res.status).toBe(200)
       expect(res.headers.get('content-type')).toContain('text/event-stream')
       const reader = res.body!.getReader()
@@ -430,7 +455,7 @@ describe('HTTP API (Console API key mode)', () => {
         }
       }
       await readUntil('event: hello')
-      const refreshPromise = fetch(`http://127.0.0.1:${port}/api/quotas/refresh`, { method: 'POST' })
+      const refreshPromise = fetch(`http://127.0.0.1:${port}/api/quotas/refresh`, { method: 'POST', headers: { cookie: ctx.cookie } })
       await readUntil('event: quota.updated')
       await readUntil('acct-1')
       expect(buffer).toContain('acct-1')

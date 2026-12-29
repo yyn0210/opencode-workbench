@@ -557,3 +557,32 @@ export function decodeMailRaw(raw: string): string {
   }
   return `${headers}\r\n\r\n${body}`
 }
+
+// ---------- auth test helpers ----------
+
+export const TEST_ADMIN = { username: 'admin', password: 'secret-password-123' }
+
+export function extractCookie(res: Response, name = 'ocw_session'): string {
+  const setCookie = res.headers.get('set-cookie') ?? ''
+  const parts = setCookie.split(/,(?=\s*[A-Za-z0-9_-]+=)/)
+  const match = parts.find((part) => part.trim().startsWith(`${name}=`))
+  if (!match) throw new Error(`missing ${name} cookie in set-cookie: ${setCookie}`)
+  return match.split(';')[0].trim()
+}
+
+export async function createTestAdmin(
+  wb: { app: { fetch: (request: Request) => Response | Promise<Response> } },
+  options: { username?: string; password?: string } = {},
+): Promise<string> {
+  const username = options.username ?? TEST_ADMIN.username
+  const password = options.password ?? TEST_ADMIN.password
+  const res = await wb.app.fetch(
+    new Request('http://127.0.0.1:4310/api/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }),
+  )
+  if (!res.ok) throw new Error(`auth setup failed: ${res.status} ${await res.text()}`)
+  return extractCookie(res)
+}

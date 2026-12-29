@@ -142,6 +142,21 @@ export interface NotificationTestResult {
   delivery: NotificationDeliveryItem
 }
 
+export interface AuthStatus {
+  requiresSetup: boolean
+  authenticated: boolean
+  username?: string
+}
+
+export interface AuthUser {
+  username: string
+}
+
+export interface AuthSessionResponse {
+  ok: boolean
+  user: AuthUser
+}
+
 export interface PollState {
   adapterId: string
   lastSuccessAt: number | null
@@ -200,16 +215,64 @@ async function parseError(res: Response): Promise<string> {
   }
 }
 
+const PUBLIC_AUTH_PATHS = new Set(['/api/auth/status', '/api/auth/setup', '/api/auth/login', '/api/auth/logout'])
+
+function notifyUnauthorized(path: string): void {
+  const pathname = path.split('?')[0]
+  if (PUBLIC_AUTH_PATHS.has(pathname)) return
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('ocw:unauthorized'))
+}
+
 export async function api<T>(path: string): Promise<T> {
   const res = await fetch(path, { headers: { accept: 'application/json' } })
-  if (!res.ok) throw new Error(await parseError(res))
+  if (!res.ok) {
+    if (res.status === 401) notifyUnauthorized(path)
+    throw new Error(await parseError(res))
+  }
   return (await res.json()) as T
 }
 
 export async function postJson<T>(path: string): Promise<T> {
   const res = await fetch(path, { method: 'POST', headers: { accept: 'application/json' } })
+  if (!res.ok) {
+    if (res.status === 401) notifyUnauthorized(path)
+    throw new Error(await parseError(res))
+  }
+  return (await res.json()) as T
+}
+
+async function postPublic<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
   if (!res.ok) throw new Error(await parseError(res))
   return (await res.json()) as T
+}
+
+export function authStatus(): Promise<AuthStatus> {
+  return api<AuthStatus>('/api/auth/status')
+}
+
+export function setupAdmin(username: string, password: string): Promise<AuthSessionResponse> {
+  return postPublic<AuthSessionResponse>('/api/auth/setup', { username, password })
+}
+
+export function login(username: string, password: string, remember: boolean): Promise<AuthSessionResponse> {
+  return postPublic<AuthSessionResponse>('/api/auth/login', { username, password, remember })
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+  return postPublic<{ ok: boolean }>('/api/auth/logout', {})
+}
+
+export function updateAccount(input: {
+  currentPassword: string
+  username?: string
+  newPassword?: string
+}): Promise<AuthSessionResponse> {
+  return writeApi<AuthSessionResponse>('/api/auth/account', 'POST', input)
 }
 
 export async function writeApi<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE' | 'PUT', body?: unknown): Promise<T> {
@@ -222,7 +285,10 @@ export async function writeApi<T>(path: string, method: 'POST' | 'PATCH' | 'DELE
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  if (!res.ok) throw new Error(await parseError(res))
+  if (!res.ok) {
+    if (res.status === 401) notifyUnauthorized(path)
+    throw new Error(await parseError(res))
+  }
   return (await res.json()) as T
 }
 

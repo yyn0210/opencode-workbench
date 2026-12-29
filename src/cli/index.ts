@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { defaultConfig, type WorkbenchConfig } from '../core/config'
+import { AuthStore } from '../auth/store'
 import { createWorkbench, type Workbench } from '../server/workbench'
 import { startWorkbenchServer } from '../server/start'
 import { accountsResponse, quotasResponse, type QuotasResponse } from '../server/views'
@@ -141,6 +142,18 @@ async function cmdWatch(flags: Record<string, string | boolean>): Promise<void> 
   }
 }
 
+async function cmdResetAuth(flags: Record<string, string | boolean>): Promise<void> {
+  const config = makeConfig(flags)
+  const store = new AuthStore(config.authPath)
+  const removed = store.remove()
+  if (removed) {
+    process.stdout.write(`Login credentials removed: ${config.authPath}\n`)
+    process.stdout.write('Restart the service and open the web UI to create a new administrator account.\n')
+  } else {
+    process.stdout.write(`No login credentials found at ${config.authPath}\n`)
+  }
+}
+
 async function cmdExport(flags: Record<string, string | boolean>): Promise<void> {
   const format = typeof flags.format === 'string' ? flags.format.toLowerCase() : 'json'
   if (format !== 'json' && format !== 'csv') throw new Error('--format 必须是 json 或 csv')
@@ -215,7 +228,8 @@ const HELP = `OpenCode Workbench CLI ${VERSION}
 Usage: ocw <command> [options]
 
 Commands:
-  serve   Start the local web console + API (default http://127.0.0.1:4310)
+  serve   Start the web console + API (default http://0.0.0.0:4310)
+          The first visit asks you to create an administrator username and password.
           Options: --host <host> --port <port> --data-dir <dir>
   status  Show configured Console API key accounts and latest quota snapshots
           Options: --json --data-dir <dir>
@@ -223,6 +237,12 @@ Commands:
           Options: --once --interval <seconds> --data-dir <dir>
   export  Export accounts, latest snapshots and 7d official usage
           Options: --format json|csv --out <file> --data-dir <dir>
+  reset-auth  Remove login credentials so the next visit can create a new administrator
+          Options: --data-dir <dir>
+
+Remote access:
+  serve listens on 0.0.0.0:4310 by default so you can log in from a remote browser.
+  Use --host 127.0.0.1 or OCW_HOST=127.0.0.1 to restrict access to this machine.
 
 Accounts:
   Configure one or more named OpenCode Console read-only API keys via the Web UI
@@ -261,6 +281,9 @@ async function main(): Promise<void> {
       break
     case 'export':
       await cmdExport(parseArgs(rest, ['format', 'out', 'data-dir']).flags)
+      break
+    case 'reset-auth':
+      await cmdResetAuth(parseArgs(rest, ['data-dir']).flags)
       break
     default:
       throw new Error(`未知命令：${command}。运行 ocw --help 查看用法。`)

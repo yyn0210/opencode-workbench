@@ -9,6 +9,7 @@ dist
 .DS_Store
 
 # 本地数据与密钥（绝不进入镜像构建上下文）
+auth.json
 accounts.json
 channels.json
 workbench.db

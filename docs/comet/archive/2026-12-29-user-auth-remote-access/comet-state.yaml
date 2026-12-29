@@ -1,0 +1,534 @@
+schema: comet.native.v4
+name: user-auth-remote-access
+language: zh-CN
+phase: archive
+status: done
+state_version: 11
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: 1dbc0f1e4ad90abd2613da3b7be0143902795837b050e540325a7b6f1c4e0992
+spec_changes:
+  - capability: user-auth
+    operation: create
+    source: specs/user-auth/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: done
+  goal_cycle: 1
+  iteration: 2
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 1
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: brief.md
+    text: "**认证凭据与密码哈希**：数据目录生成 `auth.json`（0600
+      权限、原子写入），内容只含用户名、加盐密码哈希（scrypt）、会话签名密钥与密码版本，不含明文密码；`workbench.db`、API
+      响应、SSE、日志和静态资源中不出现明文密码或哈希；重启服务后凭据保留。"
+    result: passed
+    reason:
+      text: src/auth/store.ts 将 auth.json 以 mode 0600 写入临时文件后 rename 原子替换并 chmod；字段为
+        version=1、username、passwordHash、sessionSecret、passwordVersion、createdAt、passwordChangedAt。src/auth/service.ts
+        使用 node:crypto scryptSync(N=16384,r=8,p=1, keylen=64) + 16
+        字节随机盐，verifyPassword 用 timingSafeEqual；sessionSecret 为 32
+        随机字节。tests/auth.test.ts 验证 auth.json
+        哈希格式、两次初始化不同盐/哈希、文件与响应不含明文密码/哈希/sessionSecret/会话 Cookie、静态 /auth.json
+        不泄露、workbench.db 字节不含密码哈希与会话密钥、服务重启后凭据可登录（Runtime test 68
+        已通过，当前候选绑定）。实现读取 authPath 动态读取，不写 workbench.db，服务端无请求体日志。
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: "**首次访问初始化**：空白数据目录启动后，`GET /api/auth/status` 返回 `requiresSetup:
+      true`、`authenticated: false`；Web 打开任意页面展示「创建管理员」引导页；`POST /api/auth/setup`
+      校验非空用户名与足够强度的密码后创建管理员并自动登录；初始化完成后 status 返回 `requiresSetup: false`，再次调用
+      setup 被拒绝且不会覆盖已有账号。"
+    result: passed
+    reason:
+      text: src/auth/service.ts status() 无 auth.json 时返回 {requiresSetup:true,
+        authenticated:false}；setup() 校验用户名（trim 后 1–64 字符、拒绝控制字符）与密码（8–200
+        字符），非法输入在写入前抛 400 且不产生 auth.json；成功后写入 auth.json 并签发默认 7 天会话，app.ts 设置
+        HttpOnly/SameSite=Lax/Path=/ Cookie 并返回 {ok:true,user:{username}}；再次
+        setup 在读取/存在检查处返回 409 且不覆盖（tests/auth.test.ts 断言 hash 与 username 不变）。Web
+        端 src/web/AuthGate.tsx requiresSetup
+        时展示「创建管理员」页（用户名、密码、确认密码，前端校验两次一致与密码长度），成功后进入工作台；tests/auth.test.ts 覆盖
+        null/非 JSON body/各种非法值 400 及 status 前后变化。
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: "**登录、退出与会话**：`POST /api/auth/login` 用户名密码正确时设置 HttpOnly + SameSite=Lax 会话
+      Cookie（默认 7 天，记住我 30 天），错误时返回 401 且不泄露账号是否存在；连续多次失败触发 429 限流；`POST
+      /api/auth/logout` 清除 Cookie；服务重启后原有效会话仍可访问；修改密码后旧会话失效。"
+    result: passed
+    reason:
+      text: src/auth/service.ts 使用 HMAC-SHA256 签名令牌（载荷 v/iat/exp，签名密钥持久化于
+        auth.json，timingSafeEqual 校验），过期、篡改、密码版本不匹配均被拒。app.ts 登录成功返回
+        {ok:true,user:{username}} 并设置
+        ocw_session（HttpOnly、SameSite=Lax、Path=/；默认 Max-Age=604800，remember:true
+        为 2592000；X-Forwarded-Proto:https 时加 Secure）；用户名不存在与密码错误统一 401 同一中文错误且无
+        Cookie，含未知用户 dummy 派生；同一 IP+用户名连续 5 次失败后锁定 60 秒，期间第 6 次返回 429，其他 IP
+        不受影响，锁定期满清除计数，成功登录清零；logout 通过 deleteCookie 返回 Max-Age=0；服务重启后原 Cookie
+        仍可访问（sessionSecret 持久化）；测试含可控时钟验证 7/30 天过期、篡改拒绝、重启与 60 秒解锁，全部通过。
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: "**访问控制**：未登录访问
+      `/api/accounts`、`/api/quotas`、`/api/settings`、`/api/events` 等受保护接口返回 401
+      且不返回任何业务数据；`/api/health` 公开返回精简健康状态（不含账号与设置详情）；登录后原有接口与 SSE 行为保持正常；写接口继续要求
+      `X-OCW-Confirm: true`。"
+    result: passed
+    reason:
+      text: app.ts 的 /api/* 中间件仅放行
+        PUBLIC_API_PATHS（/api/health、/api/auth/status|setup|login|logout），其余返回
+        401 {error}；tests/auth.test.ts 枚举
+        accounts、quotas、usage、quotas/refresh、settings(GET/PUT)、alerts/rules、alerts/events、notification-channels、notification-deliveries、/api/events、auth/account(GET/POST)
+        未登录均 401 且无业务数据；未登录 /api/health 精确仅含 ok/version/now，登录后返回含
+        accounts/adapters/poller/settings/channels 的完整摘要；静态页面与 /assets/* 无
+        Cookie 可访问（cli-smoke 验证 /、/accounts、/notifications 与脚本资源）；登录后
+        server.test.ts（12 项含携带 Cookie 的 SSE hello/quota.updated）与
+        notifications.test.ts（7 项）全部通过；写接口缺 X-OCW-Confirm 仍 400（与 HEAD 相比
+        confirmed 检查集合未删减，并新增 auth/account 确认检查）。
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: "**修改账号**：登录后设置页可修改用户名和/或密码，修改需验证当前密码，新值通过校验后保存到
+      `auth.json`，当前会话保持登录且其他旧会话失效；错误当前密码或非法输入返回可读错误且不改变凭据。"
+    result: passed
+    reason:
+      text: app.ts POST /api/auth/account 受认证中间件保护（未登录 401），要求 X-OCW-Confirm:true（缺头
+        400）；service.changeAccount 校验当前密码（错误 400 且不写文件）、要求 username/newPassword
+        至少一项、校验新用户名/新密码、更新 auth.json；改密递增 passwordVersion 并更新
+        passwordChangedAt，重新签发当前会话 Cookie，旧 Cookie 因版本不匹配
+        401；仅改用户名不递增版本，现有会话继续有效。tests/auth.test.ts 断言未登录 401、缺确认头 400、错误当前密码前后
+        auth.json 完全相等、空/短密码/空用户名 400、改名后旧 Cookie 200 与新用户名登录、改密后旧 Cookie 401 而新
+        Cookie 200 且旧密码失效新密码可登录。设置页 src/web/pages/Settings.tsx
+        含「登录账号」区域（当前用户名只读、当前密码、新用户名、新密码、确认新密码、保存按钮）并显示已保存提示。
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: "**默认远程访问与同源校验**：`defaultConfig` 的默认监听地址为 `0.0.0.0`；使用远程 Host（如
+      `http://192.168.1.20:4310`）访问公开接口与登录接口正常，登录后可正常访问受保护接口；当请求携带跨站 `Origin`（其
+      host 与请求 Host 不一致）时返回 403，缺失 `Origin` 或同源 `Origin` 正常；`compose.yaml`
+      默认发布到宿主机 `0.0.0.0`（可通过 `OCW_PUBLISH_HOST` 改回 `127.0.0.1`）。"
+    result: passed
+    reason:
+      text: "src/core/config.ts defaultConfig host 默认 0.0.0.0（OCW_HOST 覆盖，cli --host
+        覆盖），port 默认 4310，authPath=<dataDir>/auth.json。app.ts 移除 LOCAL_HOSTS
+        限制；全局中间件在携带 Origin 时校验其为合法 URL 且 host（含端口、小写与默认端口归一化）等于请求 Host（缺失 Host
+        时用请求 URL host），否则返回 403 {error: forbidden origin}；缺失 Origin
+        放行；校验覆盖静态页、公开接口、登录与受保护接口。tests/auth.test.ts 与 server.test.ts 验证远程
+        Host（192.168.1.20:4310、ocw.example.com）公开/登录/受保护访问正常、同源 Origin 200、跨站与非法
+        Origin 403、缺失 Origin 200、远程端口不一致 403。compose.yaml 端口映射为
+        ${OCW_PUBLISH_HOST:-0.0.0.0}:${OCW_PUBLISH_PORT:-4310}:4310；.env.example
+        注释说明默认 0.0.0.0 与可设 127.0.0.1；tests/docker.test.ts 契约通过。"
+      truncated: false
+  - id: A7
+    source: brief.md
+    text: "**Web 认证界面**：未登录打开 Web
+      展示登录页（无账号时为创建管理员页）；登录成功进入完整工作台，侧边栏显示用户名与退出登录按钮；退出后返回登录页；认证过期或接口返回 401
+      时自动回到登录页；设置页展示账号修改表单。"
+    result: passed
+    reason:
+      text: src/web/App.tsx 启动调用 /api/auth/status；requiresSetup/未登录时渲染
+        AuthScreen（创建管理员页含用户名/密码/确认密码；登录页含用户名/密码/记住我，失败显示可读错误），仅 authenticated
+        时挂载 Workbench（未登录不请求受保护数据、不创建 EventSource，登录后创建 /api/events
+        SSE）；侧边栏显示「已登录：{username}」与退出登录按钮，logout 后回到登录页。上一轮 A7
+        缺陷已修复并核验：src/web/api.ts 的 PUBLIC_AUTH_PATHS 仅含
+        /api/auth/status|setup|login|logout，notifyUnauthorized 对受保护路径（含 POST
+        /api/auth/account）401 派发 ocw:unauthorized，App 监听后将 authenticated 置 false
+        回登录页；login 走 postPublic 不派发；Settings 修改成功派发 ocw:user-updated，App 监听更新
+        auth.username 使侧边栏即时刷新。构建产物 dist/web/assets/index-Cv9JjlTm.js 经核对包含上述
+        Set、派发与监听逻辑；tests/auth.test.ts 回归测试「web API helper signals unauthorized
+        for protected account updates but not login failures」通过，cli-smoke
+        断言构建产物含创建管理员/记住我/退出登录/登录账号/保存账号修改/ocw:user-updated；src/web/styles.css
+        与构建 CSS 含 auth/sidebar 样式。
+      truncated: false
+  - id: A8
+    source: brief.md
+    text: "**CLI 重置与文档**：`ocw reset-auth --data-dir DIR`
+      删除认证凭据并提示服务重启后可重新初始化；`README.md` 与三份部署文档、`.env.example` 更新默认监听
+      `0.0.0.0`、首次访问创建管理员、登录鉴权、`OCW_HOST` 与远程访问/HTTPS 建议；`tests/docker.test.ts`
+      契约同步更新。"
+    result: passed
+    reason:
+      text: src/cli/index.ts 新增 reset-auth（AuthStore.remove 删除 auth.json，缺失时输出 No
+        login credentials found 并退出 0，存在时提示 Restart the service 重新初始化），HELP 列出
+        reset-auth 且 serve 说明默认 http://0.0.0.0:4310 与 --host
+        127.0.0.1/OCW_HOST；AuthService 每次动态读取 auth.json，删除后 /api/auth/status 返回
+        requiresSetup:true。tests/cli-smoke.test.ts 验证 missing/present 两场景与
+        --help
+        内容。README.md、docs/DEPLOY.md、docs/DEPLOY-BAOTA.md、docs/DEPLOY-DOCKER.md 与
+        .env.example 已更新默认
+        0.0.0.0:4310、首次创建管理员、登录鉴权、OCW_HOST/--host/OCW_PUBLISH_HOST=127.0.0.1
+        本机限制、HTTPS 反向代理保留 Host/Origin 同源与 SSE 关闭缓冲（proxy_buffering
+        off）、reset-auth、auth.json；已核对无「没有登录鉴权/禁止 0.0.0.0/禁止映射/forbidden
+        host/必须改写 Host 删除 Origin」等旧说法（出现的 Host 127.0.0.1:4310
+        均为「不要设置」的警示）。tests/docker.test.ts 6 项契约测试通过（Runtime test 68）。
+      truncated: false
+  - id: A9
+    source: brief.md
+    text: "**兼容与构建**：`npm run typecheck`、`npm run build`、`npm test`
+      全部通过；既有账号、限额、用量、告警、通知渠道功能与 API 结构（除认证保护）保持兼容。"
+    result: passed
+    reason:
+      text: Runtime 检查绑定当前候选 93669b6e（state.json candidateId 一致，日志 75a50421...）：npm
+        run typecheck 退出 0、npm run build 退出 0、npm test 10 个测试文件 / 66
+        项测试全部通过（日志已核对）。package.json 未修改、未新增运行时依赖；认证仅使用
+        node:crypto（scryptSync/createHmac/randomBytes/timingSafeEqual）。既有账号、限额、用量、告警、通知渠道测试通过（accounts
+        6、usage 5、alerts 4、adapters 7、store 5、notifications 7、server
+        12），server/notifications 仅注入登录 Cookie 辅助并在 Host/Origin
+        用例按新规格更新，响应结构未变（views.ts 仅导出 HEALTH_VERSION，health
+        公开分支精简，登录后完整结构保持）。凭据/哈希/会话密钥不写 workbench.db、不出现在 API/SSE/静态资源，服务端无凭据日志。
+      truncated: false
+builder_handoff:
+  candidate_id: 93669b6e-d7e7-48e4-b74e-ecdc7f3c693f
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:200912d7-6330-4264-b46d-c8da6289542a
+  iteration: 2
+  summary:
+    text: >-
+      修复 Verifier 对 A7 指出的缺陷并重新提交候选实现。
+
+      - 修复前端 401 处理：src/web/api.ts 的 notifyUnauthorized
+      改为仅对公开认证路径（/api/auth/status|setup|login|logout）不派发事件，受保护的 POST
+      /api/auth/account 返回 401 时会派发 ocw:unauthorized，App 监听到后清空登录态并回到登录页。
+
+      - 修复侧边栏用户名刷新：Settings 修改账号成功后派发 ocw:user-updated 事件，App 监听并同步更新
+      auth.username，侧边栏立即显示新用户名。
+
+      - 其他小改进：登录限流锁定 60 秒过期后清除失败计数；docs/DEPLOY-BAOTA.md 补充明确提及
+      OCW_HOST=127.0.0.1。
+
+      - 测试：tests/auth.test.ts 新增回归测试验证 /api/auth/account 401 触发 unauthorized
+      事件而登录失败不触发；tests/cli-smoke.test.ts 断言构建产物含 ocw:user-updated；README 测试计数更新为
+      10 个文件 / 66 项测试。
+
+      - 全部验收项（A1–A9）已重新核对；npm run typecheck、npm run build、npm test（10 个测试文件 / 66
+      项测试）全部通过。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+    - A7
+    - A8
+    - A9
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - src/auth/store.ts：AuthStore 以 0600 权限原子写入 auth.json，记录
+          version/username/passwordHash/sessionSecret/passwordVersion/createdAt/passwordChangedAt
+        - src/auth/service.ts：hashPassword 使用 scrypt(N=16384,r=8,p=1) +
+          每账号随机盐，verifyPassword 使用 timingSafeEqual；sessionSecret 为 32 字节随机数
+        - tests/auth.test.ts > stores credentials in auth.json with a scrypt
+          hash and keeps secrets out of workbench.db and responses：断言 auth.json
+          哈希格式/唯一盐、0600 权限、文件与 API 响应不含明文密码/哈希/会话密钥、workbench.db
+          字节不含这些值、重启后凭据仍可登录
+        - 本轮复跑 npm run typecheck、npm run build、npm test 通过（tests/auth.test.ts 8
+          项测试通过）
+      note: 凭据仅存于数据目录 auth.json（0600 原子写入），密码为 scrypt 加盐哈希；不写 workbench.db，不出现在
+        API/响应/静态资源；重启后保留。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - src/server/app.ts：GET /api/auth/status 返回 AuthService.status；POST
+          /api/auth/setup 校验 body 为 JSON 后调用 core.auth.setup 并设置会话
+          Cookie；重复初始化返回 409
+        - src/auth/service.ts：validateUsername（trim 后 1–64
+          字符、拒绝控制字符）、validatePassword（8–200 字符）、setup 仅当无 auth.json 时创建管理员
+        - src/web/AuthGate.tsx：requiresSetup
+          时渲染「创建管理员」页（用户名、密码、确认密码；前端校验两次密码一致与长度）并调用 setupAdmin
+        - tests/auth.test.ts > validates first-run setup input and refuses
+          re-initialization 与 > stores credentials...：覆盖初始 status、非法输入 400（含
+          null/非 JSON body）、合法创建自动登录与 Cookie、再次 setup 409
+          且不覆盖；tests/cli-smoke.test.ts 断言构建产物含「创建管理员」
+      note: 空白数据目录首次访问进入创建管理员引导页，setup 校验输入并自动登录；完成后入口关闭，重复调用被拒绝且不修改已有账号。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - src/auth/service.ts：signSession/verifySession（HMAC-SHA256 签名，载荷含
+          passwordVersion/iat/exp，timingSafeEqual 校验）、login（remember 选择 7/30 天
+          TTL）、内存限流（MAX_LOGIN_FAILURES=5、LOGIN_LOCK_MS=60000，按
+          IP+用户名；锁定期满清除失败计数）
+        - src/server/app.ts：POST /api/auth/login 设置
+          HttpOnly、SameSite=Lax、Path=/、Max-Age 604800 或 2592000 的 ocw_session
+          Cookie，X-Forwarded-Proto=https 或 https URL 时附加 Secure；POST
+          /api/auth/logout 清除 Cookie（Max-Age=0）；错误凭据统一返回 401 中文错误
+        - tests/auth.test.ts > logs in with signed session cookies, rate limits
+          failures, logs out and survives restart 与 > expires session tokens and
+          enforces login failure lockout with a controllable clock：覆盖 401
+          统一错误、Cookie 属性、remember、Secure、篡改令牌被拒、logout 清 Cookie、5 次失败后 429 锁定且其他
+          IP 不受影响、重启后原 Cookie 仍有效、可控时钟验证 7/30 天过期与 60 秒解锁
+      note: 登录签发 HMAC 签名会话 Cookie（默认 7 天/记住我 30 天，HttpOnly、SameSite=Lax，HTTPS 代理下
+        Secure），错误统一 401，失败限流与锁定生效，退出清除 Cookie，服务重启后会话仍有效。
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - src/server/app.ts：PUBLIC_API_PATHS（/api/health、/api/auth/status|setup|login|logout）与
+          /api/* 认证中间件，其余未登录 401；GET /api/health 未登录仅返回 {ok,version,now}，已登录调用
+          healthResponse 返回完整摘要；静态 SPA 路由不受认证中间件影响
+        - tests/auth.test.ts > requires login for protected APIs and keeps
+          public endpoints minimal：断言
+          accounts/quotas/usage/refresh/settings/alerts/notification-channels/notification-deliveries/events/auth/account
+          未登录 401 且无业务数据、health 仅三字段、登录后所有 API 200 且 health 含完整字段、写接口缺
+          X-OCW-Confirm 仍 400、未知 API 404
+        - tests/server.test.ts（12 项）与 tests/notifications.test.ts（7 项）改为携带登录
+          Cookie 后全部通过，证明登录后原有接口与 SSE 行为兼容；tests/server.test.ts SSE 测试携带 Cookie
+          流式接收 hello/quota.updated
+      note: 认证中间件保护全部非公开 API 与 SSE，未登录返回 401；/api/health 公开且精简；登录后原有接口/SSE/写确认行为保持兼容。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - src/auth/service.ts changeAccount：校验当前密码、校验新用户名/新密码、更新 auth.json，改密递增
+          passwordVersion 并更新 passwordChangedAt，用户名修改不改密码版本
+        - "src/server/app.ts POST /api/auth/account：认证中间件保护（未登录 401）、要求
+          X-OCW-Confirm: true（缺失 400）、拒绝当前密码错误 400 且不修改文件、成功后刷新会话 Cookie"
+        - src/web/pages/Settings.tsx：新增「登录账号」区域（当前用户名、当前密码、新用户名、新密码、确认新密码、保存账号修改及成功提示）；修改成功后派发
+          ocw:user-updated 使侧边栏用户名同步刷新
+        - tests/auth.test.ts > changes username and password after login and
+          invalidates old sessions on password change：覆盖未登录 401、无确认头
+          400、当前密码错误不修改文件、无变更/非法值 400、用户名修改后旧 Cookie 仍有效、改密后旧会话 401/新 Cookie
+          200/新密码可登录；tests/cli-smoke.test.ts 断言构建产物含「登录账号」「保存账号修改」
+      note: 登录后可在设置页修改用户名和密码（需当前密码与确认头）；改密使旧会话失效并刷新当前会话，用户名修改保持现有会话并即时刷新侧边栏用户名。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - src/core/config.ts：defaultConfig host 默认 '0.0.0.0'（OCW_HOST 覆盖）、新增
+          authPath（<dataDir>/auth.json）
+        - src/server/app.ts：移除 LOCAL_HOSTS 限制；originMatchesHost 校验请求携带的 Origin
+          必须为合法 URL 且其 host（含端口，大小写/默认端口归一化）与请求 Host/URL host 一致，跨站/非法 Origin 返回
+          403 forbidden origin；缺失 Origin 放行；继续保留 X-OCW-Confirm
+        - compose.yaml：端口映射改为
+          "${OCW_PUBLISH_HOST:-0.0.0.0}:${OCW_PUBLISH_PORT:-4310}:4310"；.env.example
+          增加 OCW_PUBLISH_HOST 说明（默认 0.0.0.0，可设 127.0.0.1）
+        - tests/auth.test.ts > defaults to remote 0.0.0.0 access, accepts remote
+          Hosts and enforces same-origin Origin 与 tests/server.test.ts > accepts
+          remote Host headers and rejects cross-site Origin：验证默认
+          host/port/authPath、远程
+          Host（192.168.1.20:4310、ocw.example.com）公开与登录后请求、同源 Origin 200、跨站/非法
+          Origin 403、缺失 Origin 200
+      note: 默认监听 0.0.0.0:4310 并接受任意 Host；Origin 仅在携带时要求同源（跨站 403），Compose 默认发布所有网卡且可用
+        OCW_PUBLISH_HOST 改回 127.0.0.1。
+    - id: A7
+      status: implemented-with-evidence
+      evidence:
+        - src/web/AuthGate.tsx：创建管理员页（用户名/密码/确认密码）与登录页（用户名/密码/记住我），提交调用
+          setupAdmin/login，展示可读错误与忘记密码提示
+        - src/web/App.tsx：启动调用 /api/auth/status；按 requiresSetup/authenticated
+          条件渲染 AuthScreen 或 Workbench；侧边栏显示当前用户名与「退出登录」按钮；仅登录后挂载
+          Workbench（未登录不创建 /api/events SSE、不请求受保护接口）；监听 ocw:unauthorized 事件将
+          authenticated 置 false 回到登录页；监听 ocw:user-updated 同步更新侧边栏用户名
+        - src/web/api.ts：PUBLIC_AUTH_PATHS 仅包含
+          /api/auth/status|setup|login|logout；api/postJson/writeApi 在受保护请求（含
+          POST /api/auth/account）返回 401 时派发 ocw:unauthorized（登录失败为 401 但不派发）；新增
+          authStatus/setupAdmin/login/logout/updateAccount 封装
+        - src/web/pages/Settings.tsx：updateAccount 成功后派发 ocw:user-updated
+          事件，侧边栏用户名即时更新
+        - tests/auth.test.ts > web API helper signals unauthorized for protected
+          account updates but not login failures：模拟 401 响应，断言 updateAccount 触发
+          ocw:unauthorized 而 login 失败不触发；tests/cli-smoke.test.ts：未登录可加载
+          /、/accounts、/notifications
+          静态页面；构建产物断言含「创建管理员」「退出登录」「记住我」「登录账号」「保存账号修改」「ocw:user-updated」
+        - src/web/styles.css：auth-shell/auth-card/auth-form 等登录与初始化页面样式
+      note: Web 在未初始化/未登录/已登录状态分别展示创建管理员页、登录页、完整工作台；支持退出登录；任意受保护 API（含
+        /api/auth/account）返回 401 时清空登录态并回到登录页；登录后才建立 SSE；设置页提供账号修改表单并即时刷新侧边栏用户名。
+    - id: A8
+      status: implemented-with-evidence
+      evidence:
+        - src/cli/index.ts：新增 reset-auth 命令（AuthStore.remove 删除
+          auth.json，缺失时也成功提示），更新 HELP 中 serve 默认 http://0.0.0.0:4310、登录/远程说明与
+          reset-auth 条目
+        - tests/cli-smoke.test.ts > reset-auth removes auth.json and reports
+          missing credentials（缺失与存在两种场景退出 0、输出与文件删除）及 > prints help and
+          version（含 reset-auth 与 0.0.0.0:4310）
+        - README.md、docs/DEPLOY.md、docs/DEPLOY-BAOTA.md、docs/DEPLOY-DOCKER.md、.env.example、.dockerignore、.gitignore
+          已更新：登录鉴权、首次创建管理员、默认 0.0.0.0/远程访问、OCW_HOST/OCW_PUBLISH_HOST=127.0.0.1
+          仅本机选项（DEPLOY-BAOTA 同时明确 OCW_HOST 与 --host）、HTTPS 反向代理与同源 Origin
+          说明、reset-auth、auth.json 说明；删除“没有登录鉴权/禁止 0.0.0.0/必须改写 Host 删除
+          Origin”等旧说法
+        - tests/docker.test.ts：更新
+          Dockerfile/Compose/.env.example/ignore/DEPLOY-DOCKER/README 契约，新增
+          DEPLOY.md 与 DEPLOY-BAOTA.md 登录鉴权与默认远程访问断言并断言旧说法不存在，6 项测试通过
+      note: CLI reset-auth 可清除登录凭据并重新初始化；README
+        与三份部署文档、Compose/.env.example/.dockerignore/.gitignore 及 Docker
+        契约测试同步更新且不再保留旧安全模型表述。
+    - id: A9
+      status: implemented-with-evidence
+      evidence:
+        - npm run typecheck：tsc --noEmit 通过
+        - npm run build：vite build 生成 dist/web 与 esbuild 生成 dist/cli.mjs 通过
+        - npm test：Vitest 10 个测试文件 / 66 项测试全部通过（新增 tests/auth.test.ts 8 项，原有
+          tests/server.test.ts 12 项、tests/notifications.test.ts 7 项改为登录 Cookie
+          后通过，tests/cli-smoke.test.ts 6 项、tests/docker.test.ts 6 项及其他测试通过）
+        - tests/auth.test.ts 验证 workbench.db 字节/列不含密码、哈希或会话密钥；package.json
+          未新增依赖（仅使用 Node 内置 node:crypto）
+      note: 类型检查、构建与完整测试全部通过；既有业务接口与 SSE 在登录后兼容，凭据与哈希不落 workbench.db，无新增运行时依赖。
+  checks:
+    - name:
+        text: npm run typecheck
+        truncated: false
+      result: passed
+      note:
+        text: tsc --noEmit 无错误
+        truncated: false
+    - name:
+        text: npm run build
+        truncated: false
+      result: passed
+      note:
+        text: vite build 与 esbuild 生成 dist/web 与 dist/cli.mjs 成功
+        truncated: false
+    - name:
+        text: npm test
+        truncated: false
+      result: passed
+      note:
+        text: Vitest 10 个测试文件 / 66 项测试全部通过
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: 本机没有 Docker CLI/daemon，未执行真实 docker build / docker compose up 运行验证；以
+        tests/docker.test.ts 静态契约与部署文档核对代替，真实镜像与容器验证需在具备 Docker 的主机执行。
+      truncated: false
+    - text: Web 登录/创建管理员/设置页通过构建产物字符串断言、接口端到端测试、web API 401
+        事件单元测试与源码审查验证，未在真实浏览器中执行交互测试。
+      truncated: false
+    - text: 既有归档规格（workbench-mvp 与 docker-deployment）仍保留旧的本机回环安全基线描述；本次新增 user-auth
+        完整目标规格并更新实现、部署文档与测试为新登录鉴权与默认远程访问行为。
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-12-29T13:44:59.792Z
+blockers: []
+verification:
+  candidate_id: 93669b6e-d7e7-48e4-b74e-ecdc7f3c693f
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:0a94da1b-12cf-4794-a382-0a38727f1347
+  iteration: 2
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: typecheck
+      name:
+        text: typecheck
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: typecheck
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 3501
+    - id: build
+      name:
+        text: build
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: build
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 3195
+    - id: test
+      name:
+        text: test
+        truncated: false
+      argv_display:
+        - text: test
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 6809
+  summary:
+    text: 独立完整复核 brief/spec 全部 Scenario 与 A1–A9：认证存储与 scrypt
+      哈希、首次初始化、登录/退出/签名会话/限流、访问控制与精简 health、账号修改与旧会话失效、默认 0.0.0.0 远程访问与同源 Origin
+      校验、Compose/.env/文档/CLI reset-auth、兼容性与构建均满足规格。上一轮 A7
+      两处缺陷均已真实修复：/api/auth/account 401 现在触发 ocw:unauthorized 并被 App
+      清空登录态回登录页；设置页修改用户名派发 ocw:user-updated 使侧边栏即时刷新（源码、构建产物、回归测试与 cli-smoke
+      断言均已核对）。复用绑定当前候选且通过的 typecheck/build/test（10 文件/66 项）Runtime
+      证据；未发现新的规格偏离，判定 pass。
+    truncated: false
+  risks:
+    - text: 本机无真实 Docker CLI/daemon，未执行 docker build / docker compose up；A6/A8
+        的容器默认值通过 compose.yaml/.env.example/Dockerfile 与 tests/docker.test.ts
+        静态契约及文档核对确认，真实容器行为需在具备 Docker 的主机验证。
+      truncated: false
+    - text: 无真实浏览器交互测试；A7 通过源码审查、构建产物逻辑/字符串核对、HTTP 端到端测试与 web API 401
+        事件回归测试验证，未进行真实浏览器点击与 SSE 重连观察。
+      truncated: false
+    - text: 当前验证主机为 Windows，tests/auth.test.ts 对 auth.json 0600 POSIX 权限的断言按平台跳过；实现使用
+        writeFileSync mode 0600 并对临时文件与最终文件 chmodSync，建议在 POSIX 主机上实测文件权限。
+      truncated: false
+    - text: 既有归档规格 workbench-mvp / docker-deployment 仍保留旧的本机回环安全基线描述（Builder
+        已声明），不属于本次 user-auth 规格与部署文档范围。
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-12-29T13:49:19.747Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A7
+    summary:
+      text: 独立核查了 brief/spec 全部 Scenario、候选源码（auth store/service、server
+        app/views/workbench、cli、Web
+        AuthGate/App/api/Settings/styles）、测试与文档，并复用绑定当前候选且均 passed 的
+        typecheck/build/test 证据。A1–A6、A8、A9 均满足对应 Given/When/Then；A7
+        存在一处可复现的规格偏离：受保护接口 POST /api/auth/account 返回 401 时，前端 api.ts 的
+        notifyUnauthorized 因跳过 /api/auth/ 前缀而不会清空登录态/回到登录页，违反「任意 API 返回 401
+        时前端清空登录态并回到登录页」；另外设置页改用户名后侧边栏用户名不会即时更新。按逐项结果一致原则判定 verdict=fail（仅 A7
+        失败）。
+      truncated: false
+    completed_at: 2026-12-29T13:42:41.426Z
+  - goal_cycle: 1
+    iteration: 2
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 独立完整复核 brief/spec 全部 Scenario 与 A1–A9：认证存储与 scrypt
+        哈希、首次初始化、登录/退出/签名会话/限流、访问控制与精简 health、账号修改与旧会话失效、默认 0.0.0.0 远程访问与同源
+        Origin 校验、Compose/.env/文档/CLI reset-auth、兼容性与构建均满足规格。上一轮 A7
+        两处缺陷均已真实修复：/api/auth/account 401 现在触发 ocw:unauthorized 并被 App
+        清空登录态回登录页；设置页修改用户名派发 ocw:user-updated 使侧边栏即时刷新（源码、构建产物、回归测试与 cli-smoke
+        断言均已核对）。复用绑定当前候选且通过的 typecheck/build/test（10 文件/66 项）Runtime
+        证据；未发现新的规格偏离，判定 pass。
+      truncated: false
+    completed_at: 2026-12-29T13:49:19.747Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-12-29T13:01:45.246Z

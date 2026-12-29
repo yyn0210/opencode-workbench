@@ -1,0 +1,222 @@
+export interface AccountItem {
+  credentialId: string
+  integrationId: string
+  label: string
+  credentialType: string
+  active: boolean
+  firstSeenAt: number
+  lastSeenAt: number
+  readonly: boolean
+}
+
+export interface QuotaMeter {
+  key: string
+  label: string
+  percent: number
+  limited: boolean
+  resetsAt?: number
+}
+
+export interface BudgetInfo {
+  id: string
+  limit: number
+  spent: number
+  currency: string
+  resetsAt?: number
+  scope?: string
+  coverage?: string
+}
+
+export interface QuotaSnapshot {
+  credentialId: string
+  integrationId: string
+  fetchedAt: number
+  source: string
+  status: string
+  meters: QuotaMeter[]
+  budgets: BudgetInfo[]
+  error: string | null
+}
+
+export interface QuotaItem {
+  credentialId: string
+  integrationId: string
+  label: string
+  credentialType: string
+  active: boolean
+  supported: boolean
+  snapshot: QuotaSnapshot | null
+  stale: boolean
+}
+
+export interface QuotasResponse {
+  generatedAt: number
+  pollIntervalMs: number
+  staleAfterMs: number
+  items: QuotaItem[]
+}
+
+export interface AlertRule {
+  id: number
+  credentialId: string | null
+  meterKey: string
+  threshold: number
+  severity: 'warning' | 'critical'
+  enabled: boolean
+}
+
+export interface AlertEventItem {
+  id: number
+  ruleId: number
+  credentialId: string
+  integrationId?: string
+  label?: string
+  meterKey: string
+  severity?: string
+  threshold?: number
+  value: number
+  source: string
+  triggeredAt: number
+  resetAt: number | null
+  windowKey: string
+}
+
+export interface WorkbenchSettings {
+  pollIntervalMs: number
+  notifyEnabled: boolean
+  debugRawSnapshots: boolean
+}
+
+export interface PollState {
+  adapterId: string
+  lastSuccessAt: number | null
+  lastError: string | null
+  consecutiveFailures: number
+}
+
+export interface HealthResponse {
+  ok: boolean
+  version: string
+  opencode: { connected: boolean; baseUrl: string | null; version: string | null; error: string | null }
+  adapters: PollState[]
+  poller: { running: boolean; intervalMs: number; lastPollAt: number | null; nextPollAt: number | null }
+  settings: WorkbenchSettings
+  now: number
+}
+
+export interface TokenTotals {
+  input: number
+  output: number
+  reasoning: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+}
+
+export interface LocalUsageProvider {
+  providerId: string
+  requests: number
+  cost: number
+  tokens: TokenTotals
+  lastUsedAt: number | null
+  lastModelId: string | null
+  models: { modelId: string; requests: number; cost: number; tokens: TokenTotals }[]
+}
+
+export interface LocalUsage {
+  range: '24h' | '7d' | '30d'
+  from: number
+  to: number
+  label: string
+  available: boolean
+  error: string | null
+  totals: { requests: number; cost: number; tokens: TokenTotals }
+  providers: LocalUsageProvider[]
+}
+
+async function parseError(res: Response): Promise<string> {
+  try {
+    const data = (await res.json()) as { error?: string; message?: string }
+    return data.error || data.message || `HTTP ${res.status}`
+  } catch {
+    return `HTTP ${res.status}`
+  }
+}
+
+export async function api<T>(path: string): Promise<T> {
+  const res = await fetch(path, { headers: { accept: 'application/json' } })
+  if (!res.ok) throw new Error(await parseError(res))
+  return (await res.json()) as T
+}
+
+export async function postJson<T>(path: string): Promise<T> {
+  const res = await fetch(path, { method: 'POST', headers: { accept: 'application/json' } })
+  if (!res.ok) throw new Error(await parseError(res))
+  return (await res.json()) as T
+}
+
+export async function writeApi<T>(path: string, method: 'POST' | 'PATCH' | 'DELETE' | 'PUT', body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'x-ocw-confirm': 'true',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) throw new Error(await parseError(res))
+  return (await res.json()) as T
+}
+
+export function formatTime(ms: number | null | undefined): string {
+  if (!ms) return '—'
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
+}
+
+export function formatAgo(ms: number, now: number = Date.now()): string {
+  const diff = Math.max(0, now - ms)
+  const sec = Math.floor(diff / 1000)
+  if (sec < 60) return `${sec} 秒前`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min} 分钟前`
+  const hour = Math.floor(min / 60)
+  if (hour < 24) return `${hour} 小时前`
+  return `${Math.floor(hour / 24)} 天前`
+}
+
+export function formatCountdown(ms: number | undefined, now: number = Date.now()): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '重置时间未知'
+  const diff = ms - now
+  if (diff <= 0) return '已到重置时间'
+  const totalMin = Math.ceil(diff / 60000)
+  const d = Math.floor(totalMin / 1440)
+  const h = Math.floor((totalMin % 1440) / 60)
+  const m = totalMin % 60
+  if (d > 0) return `${d} 天 ${h} 小时后重置`
+  if (h > 0) return `${h} 小时 ${m} 分钟后重置`
+  return `${m} 分钟后重置`
+}
+
+export const STATUS_LABEL: Record<string, string> = {
+  healthy: '充足',
+  warning: '预警',
+  critical: '严重',
+  exhausted: '耗尽',
+  unknown: '未知',
+}
+
+export function statusLabel(status: string): string {
+  return STATUS_LABEL[status] ?? status
+}
+
+export function sourceLabel(source: string): string {
+  if (source === 'official') return '官方'
+  if (source === 'opencode_local') return 'opencode'
+  return source
+}
+
+export function formatMoney(value: number): string {
+  return `$${value.toFixed(2)}`
+}

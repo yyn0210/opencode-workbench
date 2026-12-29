@@ -1,0 +1,253 @@
+schema: comet.native.v4
+name: prd-review
+language: zh-CN
+phase: archive
+status: done
+state_version: 13
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: 5571f1f1494f7a4484544e5098d0a5ce2e176eac641b9b8e081988cdb01e48f7
+spec_changes:
+  - capability: prd-review
+    operation: create
+    source: specs/prd-review/spec.md
+workspace:
+  isolation: current
+  change_branch: null
+  target_branch: null
+  finish: null
+loop:
+  stage: done
+  goal_cycle: 2
+  iteration: 2
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 1
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: brief.md
+    text: "`docs/PRD.md` 已更新为 V0.2，文末变更记录写清本次审查修订的主要事项。"
+    result: passed
+    reason:
+      text: docs/PRD.md L5 表头文档版本为“V0.2（已审查修订）”；L755-757 文末变更记录含 V0.1 与 V0.2 条目，V0.2
+        条目逐项列明审查修订事项（状态/预算口径、数据保留、安全验收、R8/M0 判据、F1–F6 验收补全及按独立验收意见的修正等）；L740-751
+        附录 C 另列八个审查维度的处理摘要。
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: 审查覆盖八个维度；发现的问题要么已在 `docs/PRD.md` 中直接修复，要么作为待确认问题明确写入 PRD
+      并说明需要用户决定什么，不存在未处理的严重/阻断问题。
+    result: passed
+    reason:
+      text: 附录 C（L740-751）覆盖 brief
+        要求的八个维度（产品定位与用户价值、范围与优先级、验收标准可验证性、数据源与可行性、技术架构与数据模型、安全与隐私、风险与依赖、文档内部一致性），并给出通过/已修订结论与处理摘要；无法自行决定的
+        M0 降级策略作为 Q1（L694-697）明确写入 12.2，另列
+        Q2–Q4（L698-700）；R1–R8（L623-630）均有对策或验证动作。独立通读未发现未处理的严重/阻断问题。
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: 文档内部一致：功能编号（F1–F12）、决策编号（D1–D7）、章节互引、状态与文案口径前后一致，无自相矛盾或悬空引用。
+    result: passed
+    reason:
+      text: 复核上一轮 A3 四点均已修复且无残留矛盾：L503 降采样粒度“每小时每 credential 每 meter 一条”与 quota_hourly
+        主键（credential_id,meter_key,hour_start，L457-466）一致；L133 覆盖指标目标“P1 100% /
+        P2/P3 可查询账号 100%”与口径“可查询账号中能展示至少一项限额的账号数 ÷ 可查询账号总数”对齐；L185/L225/L327 对
+        limit≤0 预算统一为未知且不参与耗尽/告警，耗尽条件统一为 limit>0 且 spent≥limit；L43 账号样本相加为
+        2+2+1+2+1+1+1=10，与“共 10 个凭证”一致。另核对
+        F1–F12（L147-158、L162-277）、D1–D7（L682-690）齐全，章节互引（6.4、7.2、7.3、8.4、第 11
+        节、12.2 Q1、R1/R8、4.3）均指向存在的章节/编号，端口 4310/42000、阈值 80/95、轮询 30–60 秒与 3
+        倍过期、保留 14 天/12 个月等口径前后一致，未发现悬空引用或自相矛盾；P1/P2/P3 在 M0
+        结论与功能优先级间存在轻微命名重叠，但上下文可区分，末列为非阻断建议。
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: 关键需求可执行、可验证：P0 验收标准可判断是否完成；M0 具备明确的通过/不通过判据；指标定义可计算或可判断；风险项有对应验证或缓解动作。
+    result: passed
+    reason:
+      text: P0 功能 F1–F6 均列可判断验收标准：F1 L173-176、F2 L194-199、F3 L214-218、F4 L231-234、F5
+        L247-250、F6 L263-266；M0 给出 P1/P2/P3 三档通过/不通过判据（L648-654）及超 2
+        天保守推进规则（L656）；4.3
+        指标（L130-137）均给出目标与统计口径（北极星基线、覆盖率的分子分母、效率中位数、轮询成功率、切换成功率、误报计数）；R1–R8（L623-630）每项均有验证或缓解动作。
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: 不因修订引入新的未证实事实：未验证的接口/数据源继续标注为待验证或假设，并说明验证方式。
+    result: passed
+    reason:
+      text: 未验证接口/数据源均保留待验证或假设标注并给出验证方式：1.1 的 Console 线索明确标注“未验证”（L40）；7.1 数据源矩阵逐项标注“待
+        M0 验证”“待验证”及验证入口（L342-347），说明状态图例见 L350；7.2/7.3 说明降级与鉴权不确定性（L356-367）；M0
+        T0.1–T0.5（L642-646）与 L652-657
+        规定验证产出与“不得把未验证线索当结论”；R1/R8（L623、L630）标注未验证风险；L185 的 Money.USD 结构注明“具体字段以
+        M0 实测为准”。未发现修订引入新的已证实化未验证事实。
+      truncated: false
+  - id: A6
+    source: brief.md
+    text: 修订后文档无 TODO/TBD 等占位内容（明确列为待确认问题的除外），中文表述通顺，术语统一。
+    result: passed
+    reason:
+      text: 对 docs/PRD.md 全文（757 行）独立 grep 检查 TODO/TBD/FIXME/XXX/待补齐/待完善，结果为空；除 12.2
+        明确列出的待确认问题外无占位内容。全文中文表述通顺；编号与术语统一（F1–F12、D1–D7、meter/budget/本地统计、状态标签与
+        6.4 表及 8.6 枚举对应，来源标签 official/opencode_local 与 6.4 一致）。
+      truncated: false
+builder_handoff:
+  candidate_id: c7d6ac10-37ea-4ebd-a805-0faef6f2eda8
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:6f499376-8d9c-42c2-a99e-b202cb0997d1
+  iteration: 2
+  summary:
+    text: 根据独立验收的 A3 失败项完成修复并重提：统一降采样粒度为每小时每 credential 每 meter
+      一条（L503）；修正覆盖指标目标与口径（L133）；预算 limit=0 规则消歧，统一为 limit>0
+      才参与耗尽/告警判定（L185/L225/L327），并把 F4 去重桶补齐为 UTC 小时/日/周/月（L226）；修正本机账号计数为 auth
+      list 口径 10 个（L43）；同时处理次要风险：F6 密钥列验收改为不含保存密钥/令牌的值（保留 setting.key
+      配置键名，L265）、明确阈值配置在告警页而轮询间隔在设置页（L231/L291）。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+    - A6
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - docs/PRD.md:5 文档版本更新为 V0.2（已审查修订）
+        - docs/PRD.md:740-751 附录 C：V0.2 审查维度与处理摘要
+        - docs/PRD.md:755-757 变更记录含 V0.2 修订条目（并记录独立验收后的修正）
+      note: 版本号、修订状态与文末变更记录已更新为 V0.2，附录 C 以表格列出八个审查维度及处理结果，变更记录追加了独立验收后的修正说明。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - docs/PRD.md:740-751 附录 C 八维度结论（通过/已修订）及处理摘要
+        - docs/PRD.md:692-700 12.2 待确认问题（含 Q1 M0 降级策略 A/B/C 与默认项）
+        - docs/PRD.md:619-634 风险 R1–R8 与对策
+      note: 八个维度均已审查并直接修订对应问题；无法自行决定的 M0 降级策略作为 Q1 明确写入待确认问题，没有未处理的严重或阻断问题。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - docs/PRD.md:503 降采样粒度改为“每小时每 credential 每 meter 一条”，与 quota_hourly
+          主键（credential_id,meter_key,hour_start）一致
+        - docs/PRD.md:133 覆盖指标目标与口径按 P1/P2/P3 分别定义（可查询账号 100% + 受限账号显式标注）
+        - docs/PRD.md:185、225、327 预算 limit≤0 统一为未知且不参与耗尽/告警；耗尽条件统一为 limit>0 且
+          spent≥limit
+        - docs/PRD.md:226 告警窗口自然桶补齐为 UTC 小时/日/周/月；231/291 明确阈值配置在告警页、轮询间隔在设置页
+        - docs/PRD.md:43 账号样本计数与 auth list 口径一致（共 10 个）；265 F6 密钥列表述消歧
+        - 结构自检：F1–F12、D1–D7 齐全；章节互引（6.4、7.2、7.3、8.4、第 11 节、12.2 Q1）均存在；无
+          TODO/TBD 占位
+      note: 已修复独立验收指出的四项不一致与三项次要风险：降采样粒度与主键一致；覆盖指标口径可对应目标；预算 limit=0
+        规则与耗尽/告警条件统一；账号计数为 10 个不再相加矛盾；F6 验收不再与 setting.key 冲突；告警/设置页归属明确。
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - docs/PRD.md:128-138 4.3 成功指标与计算口径
+        - docs/PRD.md:162-267 F1–F6 均含可判断的验收标准清单
+        - docs/PRD.md:636-657 M0 任务表与 P1/P2/P3 通过/不通过判据及超时处理
+        - docs/PRD.md:619-634 风险 R1–R8 每项均有对策与验证动作
+      note: F1–F6 验收标准均可判断；4.3 指标含口径；M0 给出三档判据与证据/超时要求；风险项均有对应验证或缓解动作。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - docs/PRD.md:338-352 7.1 数据源矩阵保留待验证/线索标注
+        - docs/PRD.md:353-374 7.2 取数与降级策略、7.3 关键约束（鉴权/兼容基线）
+        - docs/PRD.md:636-657 M0 任务 T0.1–T0.5 规定验证方式与脱敏要求
+        - docs/PRD.md:623、630 R1/R8 标注未验证风险
+      note: 未验证的 Console 线索、第三方接口与本地服务鉴权均保留为待验证/假设，并给出 M0 验证任务与降级路径；未把推测写成已证实结论。
+    - id: A6
+      status: implemented-with-evidence
+      evidence:
+        - docs/PRD.md 全文（757 行，中文）
+        - 结构自检：无 TODO/TBD 占位；代码围栏成对（10 个）
+        - docs/PRD.md:740-751 附录 C 与 755-757 变更记录
+      note: 全文中文表述，术语与口径统一（本地统计与额度来源分离），修订摘要与变更记录完整；脚本检查未发现占位内容。
+  checks:
+    - name:
+        text: PRD 结构自检（修复后）
+        truncated: false
+      result: passed
+      note:
+        text: Python 脚本检查：757 行；版本 V0.2；变更记录含 V0.2；F1–F12 与 D1–D7 齐全；代码围栏成对；无 TODO/TBD
+          占位；附录 C 存在；A3
+          修复点逐行核对（L43/L133/L185/L225/L226/L231/L265/L291/L327/L503）。
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: 本次为文档审查与修订，未实现产品代码，也未对第三方接口做新的实测；PRD 中标注待 M0/P1 验证的接口与鉴权方式仍为待验证假设。
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-12-29T06:51:30.403Z
+blockers: []
+verification:
+  candidate_id: c7d6ac10-37ea-4ebd-a805-0faef6f2eda8
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:c959fd09-17f3-4a49-909a-e5dad989b9dc
+  iteration: 2
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks: []
+  summary:
+    text: 总体结论：独立只读核验 docs/PRD.md（757 行，V0.2）后，A1–A6 全部通过。上一轮 A3
+      指出的四处不一致（降采样粒度、覆盖指标口径、预算 limit≤0
+      规则、账号计数）均已修复并复核；F1–F12、D1–D7、章节互引、状态/阈值/来源口径与数据模型一致，无悬空引用或自相矛盾；八个审查维度、待确认问题、M0
+      通过判据、指标口径与风险对策齐全；未验证接口保持待验证标注；无 TODO/TBD 占位。非阻断建议：M0 结论代号 P1/P2/P3 与功能优先级
+      P1/P2 命名略有重叠，后续可考虑改用不同前缀以避免歧义。
+    truncated: false
+  risks: []
+  risks_truncated: false
+  completed_at: 2026-12-29T06:58:05.278Z
+history:
+  - goal_cycle: 1
+    iteration: 0
+    attempt: 0
+    outcome: recovery
+    unresolved_ids: []
+    summary:
+      text: Native confirmed acceptance criteria changed
+      truncated: false
+    completed_at: 2026-12-29T06:23:02.514Z
+  - goal_cycle: 2
+    iteration: 1
+    attempt: 1
+    outcome: fail
+    unresolved_ids:
+      - A3
+    summary:
+      text: 总体结论：PRD V0.2 的审查成果齐全，八个维度有摘要记录，待确认问题清晰，未验证接口与行为标注规范，无占位内容，A1/A2/A4/A5/A6
+        通过；但 A3 不满足：8.4 降采样粒度描述与 quota_hourly 主键矛盾，4.3 覆盖指标在 P2/P3 下目标与口径不一致，6.4
+        与 F2 对 limit≤0 预算的状态规则冲突，1.1 凭证计数相加为 11 与“共 10
+        个凭证”不符。均为局部修正，修复后可复审；按逐项结果 verdict=fail。
+      truncated: false
+    completed_at: 2026-12-29T06:50:01.443Z
+  - goal_cycle: 2
+    iteration: 2
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 总体结论：独立只读核验 docs/PRD.md（757 行，V0.2）后，A1–A6 全部通过。上一轮 A3
+        指出的四处不一致（降采样粒度、覆盖指标口径、预算 limit≤0
+        规则、账号计数）均已修复并复核；F1–F12、D1–D7、章节互引、状态/阈值/来源口径与数据模型一致，无悬空引用或自相矛盾；八个审查维度、待确认问题、M0
+        通过判据、指标口径与风险对策齐全；未验证接口保持待验证标注；无 TODO/TBD 占位。非阻断建议：M0 结论代号 P1/P2/P3
+        与功能优先级 P1/P2 命名略有重叠，后续可考虑改用不同前缀以避免歧义。
+      truncated: false
+    completed_at: 2026-12-29T06:58:05.278Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-12-29T05:54:59.577Z

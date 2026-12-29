@@ -1,0 +1,394 @@
+schema: comet.native.v4
+name: docker-deployment
+language: zh-CN
+phase: archive
+status: done
+state_version: 8
+brief: brief.md
+document_constraints_version: 3
+shape_confirmation_hash: eeb6426a9ec0e2f93819ac3890df7d52028ca43d30a399f8de0e707f8a352fc3
+spec_changes:
+  - capability: docker-deployment
+    operation: create
+    source: specs/docker-deployment/spec.md
+workspace:
+  isolation: current
+  change_branch: main
+  target_branch: main
+  finish: null
+loop:
+  stage: done
+  goal_cycle: 1
+  iteration: 1
+  attempt: 1
+  retry_epoch: 0
+  failed_iteration_count: 0
+  no_progress_count: 0
+  execution_failure_count: 0
+  previous_unresolved_ids: []
+  next_action: null
+acceptance:
+  - id: A1
+    source: brief.md
+    text: '**镜像构建契约**：`Dockerfile` 存在且为多阶段构建，构建阶段基于 `node:22-bookworm-slim` 安装依赖、执行
+      `npm run build` 并裁剪为生产依赖；运行阶段仅复制 `package.json`、生产 `node_modules` 与
+      `dist/`，设置 `OCW_DATA_DIR=/data`、`OCW_HOST=0.0.0.0`、`OCW_PORT=4310`，以非 root
+      `node` 用户运行，声明 `VOLUME ["/data"]`、`EXPOSE 4310`，`HEALTHCHECK` 通过 Node
+      `fetch` 请求 `http://127.0.0.1:<OCW_PORT>/api/health` 判断健康，`CMD` 为 `node
+      dist/cli.mjs serve`；不复制数据目录、`accounts.json`、`channels.json` 或 `.env` 到镜像。'
+    result: passed
+    reason:
+      text: Dockerfile 为多阶段构建：builder 阶段 FROM node:22-bookworm-slim，安装
+        python3/make/g++，执行 npm ci、npm run build、npm prune --omit=dev；runtime
+        阶段同为 node:22-bookworm-slim，仅 COPY package.json、node_modules、dist 到
+        /app，不复制 .env/accounts.json/channels.json/workbench.db 或 data（其余文件已由
+        .dockerignore 在构建上下文排除），设置
+        NODE_ENV=production、OCW_DATA_DIR=/data、OCW_HOST=0.0.0.0、OCW_PORT=4310，创建并
+        chown node:node、chmod 700 /data，USER node，VOLUME ["/data"]、EXPOSE
+        4310，HEALTHCHECK 用 node fetch 请求 http://127.0.0.1:<OCW_PORT>/api/health
+        并按 r.ok 退出码判定，CMD ["node", "dist/cli.mjs", "serve"]。tests/docker.test.ts
+        对应静态断言覆盖上述契约。
+      truncated: false
+  - id: A2
+    source: brief.md
+    text: "**Compose 一键部署与安全默认**：`compose.yaml` 定义单一 `opencode-workbench` 服务，`build:
+      .`、`image: opencode-workbench:latest`、`restart: unless-stopped`、`init:
+      true`、`env_file: .env`，环境变量固定
+      `OCW_DATA_DIR=/data`、`OCW_HOST=0.0.0.0`、`OCW_PORT=4310`；端口仅发布为
+      `127.0.0.1:${OCW_PUBLISH_PORT:-4310}:4310`（不含 `0.0.0.0:` 发布，不使用
+      `network_mode: host`）；命名卷 `ocw-data:/data`；配置 `cap_drop:
+      [ALL]`、`no-new-privileges:true` 与 `stop_grace_period: 20s`；`.env.example`
+      提供可选账号环境变量与 `OCW_PUBLISH_PORT` 注释示例且不含真实密钥；`.dockerignore` 排除
+      `node_modules`、`dist`、`.git`、`.comet`、`.env*`、`docs`、`tests`、`accounts.js\
+      on`、`channels.json`、`workbench.db*`、`data/`，`.gitignore` 忽略 `.env` 与
+      `data/`。"
+    result: passed
+    reason:
+      text: 'compose.yaml 顶层 name: opencode-workbench，仅定义单一 opencode-workbench
+        服务，build.context=. 且 dockerfile=Dockerfile、image:
+        opencode-workbench:latest、restart: unless-stopped、init: true、env_file:
+        .env；environment 固定
+        OCW_DATA_DIR=/data、OCW_HOST=0.0.0.0、OCW_PORT=4310；ports 仅
+        "127.0.0.1:${OCW_PUBLISH_PORT:-4310}:4310"，无 0.0.0.0: 发布、无 network_mode:
+        host；命名卷 ocw-data:/data；cap_drop:
+        [ALL]、no-new-privileges:true、stop_grace_period: 20s。.env.example
+        全部为注释示例（OCW_CONSOLE_ACCOUNTS/OCW_CONSOLE_API_KEY/OCW_CONSOLE_API_KEYS/OCW_PUBLISH_PORT），仅
+        oc_sk_xxx 占位符无真实密钥。.dockerignore 排除
+        node_modules、dist、.git、.comet、.agents/.codex/.dsh/.workbuddy/.zcode、.env
+        与 .env.*、docs、tests、accounts.json、channels.json、workbench.db 与
+        workbench.db-*、data 等；.gitignore 已忽略 .env、data/、backups/。'
+      truncated: false
+  - id: A3
+    source: brief.md
+    text: "**数据持久化与容器运维**：文档说明数据卷 `opencode-workbench_ocw-data` 挂载到 `/data`，保存
+      `workbench.db`（含 WAL）、`accounts.json`、`channels.json`，容器以 UID 1000 的
+      `node` 用户运行、数据目录权限 700；提供停止服务后的数据卷备份与恢复命令（保留最近备份、权限 600）；说明 Web
+      页面与环境变量两种账号配置方式（环境变量账号在界面只读、不写入 `accounts.json`）、绑定挂载 `./data:/data` 时的
+      `chown 1000:1000` 与 `chmod 700` 要求、`docker compose logs`、容器内 `node
+      dist/cli.mjs status/watch/export --data-dir /data` 检查命令、`docker compose up
+      -d --build` 升级流程（数据卷保留）。"
+    result: passed
+    reason:
+      text: docs/DEPLOY-DOCKER.md 第 7 节说明默认数据卷名 opencode-workbench_ocw-data 挂载到
+        /data，保存 workbench.db（含
+        -wal/-shm）、accounts.json（0600）、channels.json（0600），并说明容器以 UID 1000 的
+        node 用户运行、/data 权限 700；7.3/7.4 提供先 docker compose stop 的临时容器 tar
+        备份命令（时间戳备份文件、backups 700、chmod 600、提及 cron 并保留最近 N 份）与恢复命令（清空卷、解压、chown
+        1000:1000、chmod 700）；第 4 节说明 Web 页面写入 /data/accounts.json
+        与环境变量两种账号方式（环境变量账号不落盘、界面只读、不可改名删除）；7.2 说明绑定挂载 ./data:/data 需 mkdir、chown
+        1000:1000、chmod 700；8.1/8.2 给出 docker compose logs、status/watch
+        --once/export --format json --data-dir /data 命令；8.3 给出 git pull 后 docker
+        compose up -d --build 升级流程并说明数据卷保留。
+      truncated: false
+  - id: A4
+    source: brief.md
+    text: '**访问控制与远程访问**：`compose.yaml` 与文档保持「宿主机仅监听 127.0.0.1」约束，明确禁止将端口发布改为
+      `0.0.0.0` 或使用 `network_mode: host`；文档给出 SSH 隧道命令（`ssh -N -L
+      4310:127.0.0.1:4310 user@server`）；反向代理示例必须改写 `Host` 为 `127.0.0.1:4310`、删除
+      `Origin` 头（`proxy_set_header Origin "";`）、关闭代理缓冲并放宽 SSE 读超时，并展示
+      HTTPS/Basic Auth 与访问保护要求；现有 Host/Origin 校验与 `X-OCW-Confirm`
+      行为保持不变，`docs/DEPLOY.md` 与 `docs/DEPLOY-BAOTA.md` 内容不被修改。'
+    result: passed
+    reason:
+      text: 'compose.yaml 端口固定绑定 127.0.0.1 并含禁止改 0.0.0.0 的注释；DEPLOY-DOCKER.md 第 5 节顶部与
+        5.3、第 9 节明确禁止端口改 0.0.0.0、禁止 network_mode: host、禁止防火墙放行 4310；5.1 给出 ssh
+        -N -o ServerAliveInterval=30 -L 4310:127.0.0.1:4310
+        user@your-server（附自定义本地端口 14310 示例）；5.2 的 Nginx 示例含 proxy_set_header
+        Host 127.0.0.1:4310、proxy_set_header Origin ""、proxy_buffering
+        off、proxy_cache off、proxy_read_timeout 3600s，并配 ssl 与 auth_basic；Caddy
+        示例含 header_up Host 127.0.0.1:4310、header_up -Origin、flush_interval
+        -1、basicauth；要求 HTTPS+Basic Auth/IP 白名单/VPN。src/server/app.ts 的
+        LOCAL_HOSTS Host/Origin 校验与 X-OCW-Confirm 校验未改动（git diff 对 src
+        为空）；docs/DEPLOY.md 与 docs/DEPLOY-BAOTA.md 的 mtime 为
+        20:32:36，早于本次变更创建/候选文件写入（20:42–20:45）且内容无 Docker 改动。'
+      truncated: false
+  - id: A5
+    source: brief.md
+    text: "**文档完整性与兼容性**：`docs/DEPLOY-DOCKER.md` 包含架构与安全前提、前置要求（Docker Engine +
+      Compose v2）、快速开始、账号配置、访问方式、环境变量表、备份恢复、升级、容器内 CLI、故障排查表与安全清单；`README.md`
+      部署说明包含 `docs/DEPLOY-DOCKER.md` 链接与快速开始命令；新增 `tests/docker.test.ts`
+      静态校验上述文件契约且不访问 Docker daemon 或外网；`npm run typecheck`、`npm run build`、`npm
+      test` 全部通过，应用运行时源码与既有 API/视图行为不发生变更。"
+    result: passed
+    reason:
+      text: docs/DEPLOY-DOCKER.md 章节完整：1 部署架构与安全前提、2 前置要求（Docker Engine 24+/Compose
+        v2）、3 快速开始（cp .env.example .env、docker compose up -d --build、健康检查）、4
+        账号配置、5 访问方式、6 环境变量表（含全部要求变量）、7 备份与恢复、8 升级与容器内 CLI（8.2/8.3）、9 故障排查表、10
+        安全清单；README.md 部署说明新增 docs/DEPLOY-DOCKER.md 链接与 Docker/Compose
+        快速开始命令并保留既有部署文档链接；tests/docker.test.ts 仅用 node:fs 与 path 静态读取仓库文件，未调用
+        child_process/Docker daemon/网络，覆盖
+        Dockerfile/Compose/忽略文件/.env.example/文档契约；提供的 Runtime 检查
+        typecheck、build、test 均 exit 0（当前 dist/cli.mjs 与 dist/web 已生成）；git status
+        显示 src/ 无任何修改，既有 API/视图行为与部署文档保持兼容。
+      truncated: false
+builder_handoff:
+  candidate_id: 5fa416a2-94f5-43a7-9d5e-4ef5a62b2950
+  identity_provider: skill-coordinated
+  builder_execution_ref: skill-coordinated:builder:9342eb48-428b-4a50-a140-532390cca7a2
+  iteration: 1
+  summary:
+    text: 实现 Docker 部署支持：新增多阶段
+      Dockerfile、compose.yaml、.dockerignore、.env.example、docs/DEPLOY-DOCKER.md 与
+      tests/docker.test.ts，更新 README.md 与 .gitignore。容器以非 root node 用户运行，使用命名卷
+      ocw-data 挂载 /data，宿主机仅发布
+      127.0.0.1:${OCW_PUBLISH_PORT:-4310}:4310；文档覆盖快速开始、账号配置、SSH
+      隧道/反向代理、备份恢复、升级、容器内 CLI、故障排查与安全清单。开发期已运行 npm run typecheck、npm run
+      build、npm test 全部通过（9 个测试文件 / 56 项测试）；本机无 Docker
+      CLI/daemon，真实镜像构建与容器启动验证命令写入 docs/DEPLOY-DOCKER.md。
+    truncated: false
+  addressed_acceptance_ids:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A5
+  acceptance_review:
+    - id: A1
+      status: implemented-with-evidence
+      evidence:
+        - Dockerfile：builder 阶段基于 node:22-bookworm-slim，安装 python3 make g++，执行
+          npm ci、npm run build、npm prune --omit=dev；runtime 阶段仅 COPY
+          package.json、node_modules、dist，设置
+          OCW_DATA_DIR=/data、OCW_HOST=0.0.0.0、OCW_PORT=4310，USER node，VOLUME
+          ["/data"]、EXPOSE 4310，HEALTHCHECK 使用 node fetch 请求
+          http://127.0.0.1:<OCW_PORT>/api/health，CMD ["node", "dist/cli.mjs",
+          "serve"]
+        - .dockerignore：排除
+          node_modules、dist、.git、.comet、.agents/.codex/.dsh/.workbuddy/.zcode、.env/.env.*、docs、tests、README.md、accounts.json、channels.json、workbench.db*、data、backup-*、backups，运行阶段不复制敏感数据
+        - tests/docker.test.ts：'Dockerfile 使用多阶段构建并在运行阶段以非 root 用户运行'
+          校验多阶段、编译工具兜底、构建/裁剪命令、仅复制运行产物、USER node、环境变量、卷/端口/健康检查与 CMD；npm test
+          中该项通过
+      note: 镜像构建契约已按 A1 实现并由静态契约测试覆盖；因本机无 Docker CLI/daemon 未执行真实 docker build。
+    - id: A2
+      status: implemented-with-evidence
+      evidence:
+        - "compose.yaml：顶层 name: opencode-workbench，服务 opencode-workbench 使用
+          build: .、image: opencode-workbench:latest、container_name、restart:
+          unless-stopped、init: true、env_file: .env；environment 固定
+          OCW_DATA_DIR=/data、OCW_HOST=0.0.0.0、OCW_PORT=4310；ports 仅
+          127.0.0.1:${OCW_PUBLISH_PORT:-4310}:4310，无 0.0.0.0: 发布且无 network_mode:
+          host；volumes ocw-data:/data；cap_drop: [ALL]、security_opt
+          no-new-privileges:true、stop_grace_period: 20s"
+        - .env.example：仅注释形式提供
+          OCW_CONSOLE_ACCOUNTS、OCW_CONSOLE_API_KEY、OCW_CONSOLE_API_KEYS、OCW_PUBLISH_PORT
+          示例，无有效赋值与真实密钥
+        - .dockerignore 与 .gitignore：.dockerignore
+          排除敏感/数据/工作流/文档/测试条目；.gitignore 增加 .env、data/、backups/
+        - tests/docker.test.ts：'compose.yaml
+          仅把端口发布到宿主机回环地址并持久化数据卷'、'.dockerignore 与 .gitignore
+          排除敏感文件和数据目录'、'.env.example 只包含注释示例且覆盖全部部署变量' 均通过
+      note: Compose 一键部署配置、回环端口绑定、命名数据卷、安全选项、环境变量模板与忽略规则均已实现并测试。
+    - id: A3
+      status: implemented-with-evidence
+      evidence:
+        - Dockerfile：创建 /data 并 chown node:node、chmod 700，USER node（基础镜像 UID
+          1000），VOLUME ["/data"]；compose.yaml 使用命名卷 ocw-data:/data（项目名
+          opencode-workbench 下为 opencode-workbench_ocw-data）
+        - docs/DEPLOY-DOCKER.md 第 7 节：说明数据卷内容（workbench.db 及
+          -wal/-shm、accounts.json、channels.json）、权限与 down -v 风险；7.2 绑定挂载
+          ./data:/data 的 mkdir/chown 1000:1000/chmod 700 要求；7.3 停服后用临时
+          node:22-bookworm-slim 容器 tar 打包数据卷的备份命令与 chmod 600；7.4
+          恢复命令（清空数据卷、解压、chown/chmod）；7.5 迁移步骤
+        - docs/DEPLOY-DOCKER.md 第 4 节：Web 页面添加账号（保存
+          /data/accounts.json）与环境变量账号（OCW_CONSOLE_ACCOUNTS/API_KEY/API_KEYS，界面只读、不落盘）两种方式；第
+          8.2 节给出 status/watch --once/export --data-dir /data 的 docker compose
+          exec 命令；第 8.3 节给出 git pull && docker compose up -d --build
+          升级流程并说明数据卷保留
+        - tests/docker.test.ts：部署文档断言覆盖 opencode-workbench_ocw-data、chown
+          1000:1000、backups、chmod 600、status/watch --once/export --data-dir
+          /data、docker compose down -v 等关键运维内容
+      note: 数据卷持久化、权限要求、两种账号配置、容器内 CLI、备份恢复与升级流程均已写入文档并与 Compose/Dockerfile 一致。
+    - id: A4
+      status: implemented-with-evidence
+      evidence:
+        - 'compose.yaml：端口映射固定为 "127.0.0.1:${OCW_PUBLISH_PORT:-4310}:4310"，无
+          0.0.0.0: 或无主机绑定发布，无 network_mode: host（tests/docker.test.ts 断言）'
+        - "docs/DEPLOY-DOCKER.md 顶部安全前提与第 5.3 节：明确禁止把端口发布改为 0.0.0.0、禁止
+          network_mode: host、禁止防火墙放行 4310；第 5.1 节给出 ssh -N -o
+          ServerAliveInterval=30 -L 4310:127.0.0.1:4310 user@your-server
+          及自定义本地端口示例"
+        - docs/DEPLOY-DOCKER.md 第 5.2 节：Nginx 示例包含 proxy_set_header Host
+          127.0.0.1:4310、proxy_set_header Origin ""、proxy_buffering
+          off、proxy_cache off、proxy_read_timeout 3600s、proxy_http_version
+          1.1、Connection "" 与 Basic Auth/HTTPS；Caddy 示例包含 header_up Host
+          127.0.0.1:4310、header_up -Origin、flush_interval -1；第 9 节故障排查覆盖
+          forbidden host/origin 与 SSE
+        - 未修改 src/server/app.ts 等运行时源码；git status 显示 src/ 无变更；docs/DEPLOY.md 与
+          docs/DEPLOY-BAOTA.md 未被修改（保持用户原有未跟踪状态）
+      note: 访问控制保持宿主机仅回环发布，文档完整说明 SSH 隧道与需改写 Host/删除 Origin 的反向代理方案，现有 Host/Origin
+        校验与部署文档未改动。
+    - id: A5
+      status: implemented-with-evidence
+      evidence:
+        - docs/DEPLOY-DOCKER.md：包含部署架构与安全前提、前置要求（Docker Engine + Compose
+          v2）、快速开始（cp .env.example .env、docker compose up -d
+          --build、健康检查）、账号配置、访问方式、环境变量表（OCW_DATA_DIR/OCW_HOST/OCW_PORT/OCW_PUBLISH_PORT/OCW_CONSOLE_ACCOUNTS/OCW_CONSOLE_API_KEY/OCW_CONSOLE_API_KEYS）、备份恢复、升级、容器内
+          CLI、故障排查表与安全清单
+        - README.md 部署说明新增 docs/DEPLOY-DOCKER.md 链接与 docker compose 快速开始代码块，并保留
+          docs/DEPLOY.md 与 docs/DEPLOY-BAOTA.md 链接
+        - tests/docker.test.ts：新增 5 项静态契约测试，读取
+          Dockerfile/compose.yaml/.dockerignore/.gitignore/.env.example/docs/DEPLOY-DOCKER.md/README.md，不访问
+          Docker daemon 或外网；npm test 输出 9 个测试文件 / 56 项测试全部通过
+        - npm run typecheck（tsc --noEmit）通过；npm run build 成功生成
+          dist/web/index.html 与 dist/cli.mjs；git status 显示仅 .gitignore、README.md
+          修改及新增部署产物/测试/Comet 产物，src/ 未变更
+      note: 部署文档、README 入口与静态契约测试完整，类型检查、构建与全量测试通过，运行时源码未修改。
+  checks:
+    - name:
+        text: typecheck
+        truncated: false
+      result: passed
+      note:
+        text: npm run typecheck：tsc --noEmit 无错误
+        truncated: false
+    - name:
+        text: build
+        truncated: false
+      result: passed
+      note:
+        text: npm run build：vite 6.4.6 生成 dist/web/，esbuild 生成 dist/cli.mjs（external
+          better-sqlite3/nodemailer）
+        truncated: false
+    - name:
+        text: test
+        truncated: false
+      result: passed
+      note:
+        text: npm test：9 个测试文件 / 56 项测试全部通过，含 tests/docker.test.ts 5 项
+        truncated: false
+    - name:
+        text: docker-build
+        truncated: false
+      result: not-run
+      note:
+        text: 本机无 Docker CLI/daemon（docker --version 不可用），未执行真实镜像构建与容器启动；验证命令已写入
+          docs/DEPLOY-DOCKER.md
+        truncated: false
+  checks_truncated: false
+  known_limits:
+    - text: 当前开发环境没有可用的 Docker CLI/daemon，未实际执行 docker build / docker compose
+        up；Dockerfile 与 compose.yaml 通过静态契约测试校验，真实构建与容器运行验证命令已写入
+        docs/DEPLOY-DOCKER.md，需在具备 Docker 的主机执行。
+      truncated: false
+    - text: 未做真实浏览器端到端测试；部署文档中的 SSH 隧道、反向代理与备份恢复命令为按现有应用行为与 Docker/Compose 规范编写的操作步骤。
+      truncated: false
+  known_limits_truncated: false
+  review: null
+  submitted_at: 2026-12-29T12:48:08.097Z
+blockers: []
+verification:
+  candidate_id: 5fa416a2-94f5-43a7-9d5e-4ef5a62b2950
+  identity_provider: skill-coordinated
+  verifier_execution_ref: skill-coordinated:verifier:23e07f55-e3c5-43df-9afe-c86bddb8fc52
+  iteration: 1
+  attempt: 1
+  assurance: skill-coordinated
+  verdict: pass
+  checks:
+    - id: typecheck
+      name:
+        text: npm run typecheck
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: typecheck
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 3585
+    - id: build
+      name:
+        text: npm run build
+        truncated: false
+      argv_display:
+        - text: run
+          truncated: false
+        - text: build
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 3542
+    - id: test
+      name:
+        text: npm test
+        truncated: false
+      argv_display:
+        - text: test
+          truncated: false
+      argv_truncated: false
+      cwd_ref: .
+      status: passed
+      exit_code: 0
+      duration_ms: 7452
+  summary:
+    text: 独立核对
+      Dockerfile、compose.yaml、.dockerignore、.env.example、.gitignore、README.md、docs/DEPLOY-DOCKER.md、tests/docker.test.ts
+      及运行时/既有文档后，A1–A5 全部满足静态验收契约；运行时 typecheck/build/test 已通过，src/
+      与既有部署文档未改动。未发现阻断项，判定通过；仅保留无 Docker 环境未做真实构建等风险说明。
+    truncated: false
+  risks:
+    - text: 验证环境无 Docker CLI/daemon，未实际执行 docker build、docker compose up 或容器健康检查；A1/A2
+        的结论基于 Dockerfile/compose.yaml 静态契约与 tests/docker.test.ts 校验，真实构建仍需在具备
+        Docker 的主机确认（DEPLOY-DOCKER.md 已给出验证命令）。
+      truncated: false
+    - text: docs/DEPLOY.md 与 docs/DEPLOY-BAOTA.md 为未跟踪文件，缺少可对比的 git 基线；判定未修改依据为其
+        mtime（20:32:36）早于本次变更创建（20:37:19）与候选文件写入（20:42–20:45），且内容不含 Docker
+        相关新改动。
+      truncated: false
+    - text: README.md「安装与构建」中的测试数量说明仍为旧值（8 个文件 / 51 项测试），实际现为 9 个文件 / 56
+        项测试；属非验收项文案滞后，不影响 A5。
+      truncated: false
+  risks_truncated: false
+  completed_at: 2026-12-29T12:50:56.861Z
+history:
+  - goal_cycle: 1
+    iteration: 1
+    attempt: 1
+    outcome: pass
+    unresolved_ids: []
+    summary:
+      text: 独立核对
+        Dockerfile、compose.yaml、.dockerignore、.env.example、.gitignore、README.md、docs/DEPLOY-DOCKER.md、tests/docker.test.ts
+        及运行时/既有文档后，A1–A5 全部满足静态验收契约；运行时 typecheck/build/test 已通过，src/
+        与既有部署文档未改动。未发现阻断项，判定通过；仅保留无 Docker 环境未做真实构建等风险说明。
+      truncated: false
+    completed_at: 2026-12-29T12:50:56.861Z
+history_overflow:
+  dropped_entries: 0
+  first_dropped_at: null
+  last_dropped_at: null
+  outcome_counts:
+    pass: 0
+    fail: 0
+    blocked: 0
+    execution-error: 0
+    recovery: 0
+verification_result: pass
+verification_report: verification.md
+archived: true
+created_at: 2026-12-29T12:37:19.201Z
